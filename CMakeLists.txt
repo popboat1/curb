@@ -29,6 +29,7 @@ add_executable(curb_test
     tests/test_fraksi.cpp
     tests/test_orderbook.cpp
     tests/test_fees.cpp
+    tests/test_fifo_queue.cpp
 )
 
 target_link_libraries(curb_test PRIVATE Catch2::Catch2WithMain)
