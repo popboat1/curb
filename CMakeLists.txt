@@ -24,11 +24,12 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(Catch2)
 
-add_executable(testss
+add_executable(curb_test
     tests/test_main.cpp
+    tests/test_fraksi.cpp
 )
 
-target_link_libraries(testss PRIVATE Catch2::Catch2WithMain)
+target_link_libraries(curb_test PRIVATE Catch2::Catch2WithMain)
 
 include(Catch)
-catch_discover_tests(testss)
+catch_discover_tests(curb_test)

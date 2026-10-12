@@ -15,6 +15,6 @@ TEST_CASE("Sanity: Compiler C++20 and Catch2 validation", "[sanity]") {
     REQUIRE(add(10, 20) == 30);
     REQUIRE(add(1.5, 2.5) == 4.0);
     
-    std::string_view engine_name = "quant-core";
-    REQUIRE(engine_name.starts_with("quant"));
+    std::string_view engine_name = "curb-core";
+    REQUIRE(engine_name.starts_with("curb"));
 }
