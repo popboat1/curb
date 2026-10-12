@@ -27,6 +27,8 @@ FetchContent_MakeAvailable(Catch2)
 add_executable(curb_test
     tests/test_main.cpp
     tests/test_fraksi.cpp
+    tests/test_orderbook.cpp
+    tests/test_fees.cpp
 )
 
 target_link_libraries(curb_test PRIVATE Catch2::Catch2WithMain)

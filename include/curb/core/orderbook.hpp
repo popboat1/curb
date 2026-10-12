@@ -1,0 +1,188 @@
+#pragma once
+
+#include <map>
+#include <unordered_map>
+#include <vector>
+#include <string>
+#include <algorithm>
+#include "curb/core/types.hpp"
+
+namespace curb {
+
+struct PriceLevel {
+    Price price{0.0};
+    Quantity quantity{0};
+    uint32_t order_count{0};
+};
+
+struct BookOrder {
+    OrderId order_id{0};
+    Price price{0.0};
+    Quantity quantity{0};
+    Side side{Side::Buy};
+};
+
+class OrderBook {
+private:
+    std::string symbol_;
+
+    // bids sorted descending (greater), asks sorted ascending (less)
+    std::map<Price, Quantity, std::greater<Price>> bids_;
+    std::map<Price, Quantity, std::less<Price>> asks_;
+
+    // l3 order tracking: order_id -> BookOrder
+    std::unordered_map<OrderId, BookOrder> orders_;
+
+public:
+    explicit OrderBook(std::string symbol = "") : symbol_(std::move(symbol)){}
+
+    const std::string& symbol() const noexcept { return symbol_; }
+
+    void clear() {
+        bids_.clear();
+        asks_.clear();
+        orders_.clear();
+    }
+
+    // --- l2 aggregated updates
+    
+    void update_level(Side side, Price price, Quantity quantity) {
+        if(side == Side::Buy) {
+            if (quantity <= 0) bids_.erase(price);
+            else bids_[price] = quantity;
+        } else {
+            if (quantity <= 0) asks_.erase(price);
+            else asks_[price] = quantity;
+        }
+    }
+
+    // --- l3 individual order lifecycle
+
+    void add_order(OrderId order_id, Side side, Price price, Quantity quantity){
+        if (quantity <= 0 || price <= 0.0) return;
+
+        orders_[order_id] = BookOrder{order_id, price, quantity, side};
+        if (side == Side::Buy) bids_[price] += quantity;
+        else asks_[price] += quantity;
+    }
+
+    void modify_order(OrderId order_id, Price new_price, Quantity new_quantity) {
+        auto it = orders_.find(order_id);
+        if (it == orders_.end()) return;
+
+        // remove old quantity from book
+        BookOrder& ord = it->second;
+        if (ord.side == Side::Buy) {
+            bids_[ord.price] -= ord.quantity;
+            if (bids_[ord.price] <= 0) bids_.erase(ord.price);
+            bids_[new_price] += new_quantity;
+        } else {
+            asks_[ord.price] -= ord.quantity;
+            if (asks_[ord.price] <= 0) asks_.erase(ord.price);
+            asks_[new_price] += new_quantity;
+        }
+
+        ord.price = new_price;
+        ord.quantity = new_quantity;
+    }
+
+    void cancel_order(OrderId order_id, Quantity cancel_quantity = 0){
+        auto it = orders_.find(order_id);
+        if (it == orders_.end()) return;
+
+        BookOrder& ord = it->second;
+        Quantity to_remove = (cancel_quantity <= 0 || cancel_quantity >= ord.quantity)
+                             ? ord.quantity : cancel_quantity;
+
+        if(ord.side == Side::Buy){
+            bids_[ord.price] -= to_remove;
+            if (bids_[ord.price] <= 0) bids_.erase(ord.price);
+        } else {
+            asks_[ord.price] -= to_remove;
+            if (asks_[ord.price] <= 0) asks_.erase(ord.price);
+        }
+
+        ord.quantity -= to_remove;
+        if (ord.quantity <= 0) orders_.erase(it);
+    }
+
+    void execute_order(OrderId order_id, Quantity exec_qty) {
+        cancel_order(order_id, exec_qty);
+    }
+
+    // --- top of book & microstructural metrics
+
+    Price best_bid() const noexcept {
+        return bids_.empty() ? 0.0 : bids_.begin()->first;
+    }
+
+    Quantity best_bid_qty() const noexcept {
+        return bids_.empty() ? 0 : bids_.begin()->second;
+    }
+
+    Price best_ask() const noexcept {
+        return asks_.empty() ? 0.0 : asks_.begin()->first;
+    }
+    
+    Quantity best_ask_qty() const noexcept {
+        return asks_.empty() ? 0 : asks_.begin()->second;
+    }
+
+    bool is_empty() const noexcept {
+        return bids_.empty() && asks_.empty();
+    }
+
+    Price mid_price() const noexcept {
+        if (bids_.empty() || asks_.empty()) return 0.0;
+        return (best_bid() + best_ask()) * 0.5;
+    }
+
+    double spread() const noexcept {
+        if (bids_.empty() || asks_.empty()) return 0.0;
+        return best_ask() - best_bid();
+    }
+
+    double spread_bps() const noexcept {
+        double mid = mid_price();
+        if (mid <= 0.0) return 0.0;
+        return (spread() / mid) * 10000.0;
+    }
+
+    Quantity bid_depth(size_t levels = 5) const noexcept {
+        Quantity total = 0;
+        size_t count = 0;
+        for (const auto& [_, qty] : bids_) {
+            total += qty;
+            if (++count >= levels) break;
+        }
+        return total;
+    }
+
+    Quantity ask_depth(size_t levels = 5) const noexcept {
+        Quantity total = 0;
+        size_t count = 0;
+        for (const auto& [_, qty] : asks_) {
+            total += qty;
+            if (++count >= levels) break;
+        }
+        return total;
+    }
+
+    double cushion_ratio(size_t levels = 5) const noexcept {
+        Quantity ask_vol = ask_depth(levels);
+        if (ask_vol == 0) return 0.0;
+        return static_cast<double>(bid_depth(levels)) / static_cast<double>(ask_vol);
+    }
+
+    Quantity volume_at_price(Side side, Price price) const noexcept {
+        if (side == Side::Buy) {
+            auto it = bids_.find(price);
+            return (it != bids_.end()) ? it->second : 0;
+        } else {
+            auto it = asks_.find(price);
+            return (it != asks_.end()) ? it->second : 0;
+        }
+    }
+};
+
+} // namespace curb
