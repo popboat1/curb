@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include "curb/core/types.hpp"
+#include "curb/core/orderbook.hpp"
 #include "curb/sim/fifo_queue.hpp"
 #include "curb/sim/flight_recorder.hpp"
 
@@ -10,7 +11,7 @@ TEST_CASE("FifoQueue: Queue depletion and priority", "[fifo_queue]") {
     FifoQueueMatcher matcher;
 
     // placed limit buy at 200 with 1,000 shares ahead in queue
-    matcher.place_order(1, "VKTR", Side::Buy, 200.0, 500, /* queue_ahead = */ 1000);
+    REQUIRE(matcher.place_order(1, "VKTR", Side::Buy, 200.0, 500, /* queue_ahead = */ 1000));
 
     // 1. trade of 400 shares prints at 200: queue_ahead decreases to 600, NO fill yet
     auto fills1 = matcher.on_market_trade("VKTR", 200.0, 400);
@@ -35,6 +36,86 @@ TEST_CASE("FifoQueue: Queue depletion and priority", "[fifo_queue]") {
     REQUIRE(fills4.size() == 1);
     REQUIRE(fills4[0].quantity == 200);
     REQUIRE(matcher.active_orders().empty()); // order completely finished
+}
+
+TEST_CASE("FifoQueue: Statutory ARA/ARB limits validation", "[fifo_queue]") {
+    FifoQueueMatcher matcher;
+    InstrumentLimits limits{135.0, 65.0, 100.0}; // ARA 135 (+35%), ARB 65 (-35%)
+
+    // 1. valid buy order at 100
+    REQUIRE(matcher.place_order(1, "GIAA", Side::Buy, 100.0, 1000, 500, 1, limits));
+
+    // 2. order outside ARA ceiling (140.0 > 135.0) rejected
+    REQUIRE_FALSE(matcher.place_order(2, "GIAA", Side::Buy, 140.0, 1000, 0, 0, limits));
+
+    // 3. order outside ARB floor (60.0 < 65.0) rejected
+    REQUIRE_FALSE(matcher.place_order(3, "GIAA", Side::Sell, 60.0, 1000, 0, 0, limits));
+
+    // 4. valid order at exact ARA ceiling
+    REQUIRE(matcher.place_order(4, "GIAA", Side::Buy, 135.0, 500, 10000, 2, limits));
+    REQUIRE(matcher.active_orders().size() == 2);
+}
+
+TEST_CASE("FifoQueue: OrderBook depth integration and explicit queue override", "[fifo_queue]") {
+    FifoQueueMatcher matcher;
+    OrderBook book("BREN");
+
+    // set up L2 depth: 5,000 shares at 1,000 bid
+    book.update_level(Side::Buy, 1000.0, 5000);
+
+    // 1. place order using book depth: queue_ahead automatically set to 5,000
+    REQUIRE(matcher.place_order_with_book(10, "BREN", Side::Buy, 1000.0, 200, book));
+    const auto* ord1 = matcher.get_order(10);
+    REQUIRE(ord1 != nullptr);
+    REQUIRE(ord1->queue_ahead == 5000);
+
+    // 2. place order with explicit Stockbit queue_lot override (e.g. 1,200) and queue_number (4)
+    REQUIRE(matcher.place_order_with_book(11, "BREN", Side::Buy, 1000.0, 300, book, 
+                                          /* explicit_queue_ahead = */ 1200, 
+                                          /* queue_number = */ 4));
+    const auto* ord2 = matcher.get_order(11);
+    REQUIRE(ord2 != nullptr);
+    REQUIRE(ord2->queue_ahead == 1200);
+    REQUIRE(ord2->queue_number == 4);
+}
+
+TEST_CASE("FifoQueue: FIFO Amend Priority Trap", "[fifo_queue]") {
+    FifoQueueMatcher matcher;
+    OrderBook book("BBCA");
+    book.update_level(Side::Buy, 9000.0, 10000);
+    book.update_level(Side::Buy, 9050.0, 25000);
+
+    // place order for 500 shares at 9,000 with 10,000 ahead
+    REQUIRE(matcher.place_order_with_book(1, "BBCA", Side::Buy, 9000.0, 500, book));
+    
+    // partially deplete queue from 10,000 to 4,000
+    matcher.on_market_trade("BBCA", 9000.0, 6000);
+    REQUIRE(matcher.get_order(1)->queue_ahead == 4000);
+
+    // 1. Volume reduction (500 -> 300) at same price: PRESERVES priority!
+    REQUIRE(matcher.amend_order(1, 9000.0, 300, &book));
+    REQUIRE(matcher.get_order(1)->quantity == 300);
+    REQUIRE(matcher.get_order(1)->queue_ahead == 4000); // untouched
+
+    // 2. Volume expansion (300 -> 800) at same price: LOSES priority (tail of queue)!
+    REQUIRE(matcher.amend_order(1, 9000.0, 800, &book));
+    REQUIRE(matcher.get_order(1)->quantity == 800);
+    REQUIRE(matcher.get_order(1)->queue_ahead == 10000); // reset to book volume
+
+    // 3. Price change (9000 -> 9050): LOSES priority (moves behind 9050 depth)!
+    REQUIRE(matcher.amend_order(1, 9050.0, 400, &book));
+    REQUIRE(matcher.get_order(1)->price == 9050.0);
+    REQUIRE(matcher.get_order(1)->queue_ahead == 25000); // 9050 depth
+
+    // 4. Price change with explicit queue override
+    REQUIRE(matcher.amend_order(1, 9050.0, 400, &book, /* explicit_queue_ahead = */ 1500));
+    REQUIRE(matcher.get_order(1)->queue_ahead == 1500);
+
+    // 5. Cancel order
+    REQUIRE(matcher.cancel_order(1));
+    // market trade prints at 9050: no fills because order is canceled
+    auto fills = matcher.on_market_trade("BBCA", 9050.0, 50000);
+    REQUIRE(fills.empty());
 }
 
 TEST_CASE("FlightRecorder: Zero allocation ring buffer", "[flight_recorder]") {

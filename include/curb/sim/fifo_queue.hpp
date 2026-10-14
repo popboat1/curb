@@ -3,12 +3,15 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <optional>
+#include <cmath>
 #include "curb/core/types.hpp"
+#include "curb/core/orderbook.hpp"
 #include "curb/fee/fee_model.hpp"
 
 namespace curb {
 
-struct SimulatedOrder{
+struct SimulatedOrder {
     OrderId order_id{0};
     std::string symbol;
     Side side{Side::Buy};
@@ -16,6 +19,7 @@ struct SimulatedOrder{
     Quantity quantity{0};
     Quantity filled_quantity{0};
     Quantity queue_ahead{0}; // volume ahead in fifo queue
+    uint32_t queue_number{0}; // ground-truth queue rank (point 2)
     OrderStatus status{OrderStatus::Open};
     int64_t submit_time_ns{0};
 
@@ -35,13 +39,19 @@ private:
     std::vector<SimulatedOrder> active_orders_;
 
 public:
-    void place_order(OrderId order_id,
-                    const std::string& symbol,
-                    Side side,
-                    Price price,
-                    Quantity quantity,
-                    Quantity existing_queue_volume,
-                    int64_t timestamp_ns = 0) {
+    // places an order with explicit queue ahead and optional limits
+    bool place_order(OrderId order_id,
+                     const std::string& symbol,
+                     Side side,
+                     Price price,
+                     Quantity quantity,
+                     Quantity existing_queue_volume = 0,
+                     uint32_t queue_number = 0,
+                     const InstrumentLimits& limits = {},
+                     int64_t timestamp_ns = 0) {
+        if (quantity <= 0 || price <= 0.0) return false;
+        if (!limits.is_within_bounds(price)) return false;
+
         SimulatedOrder ord;
         ord.order_id = order_id;
         ord.symbol = symbol;
@@ -49,22 +59,87 @@ public:
         ord.price = price;
         ord.quantity = quantity;
         ord.queue_ahead = existing_queue_volume; // we stand behind existing vol
+        ord.queue_number = queue_number;
         ord.status = OrderStatus::Open;
         ord.submit_time_ns = timestamp_ns;
 
         active_orders_.push_back(ord);
+        return true;
+    }
+
+    // places an order deriving queue depth from orderbook with optional explicit override
+    bool place_order_with_book(OrderId order_id,
+                               const std::string& symbol,
+                               Side side,
+                               Price price,
+                               Quantity quantity,
+                               const OrderBook& book,
+                               std::optional<Quantity> explicit_queue_ahead = std::nullopt,
+                               uint32_t queue_number = 0,
+                               const InstrumentLimits& limits = {},
+                               int64_t timestamp_ns = 0) {
+        if (quantity <= 0 || price <= 0.0) return false;
+        if (!limits.is_within_bounds(price)) return false;
+
+        // determine queue volume ahead: explicit override or book depth at level
+        Quantity q_ahead = explicit_queue_ahead.has_value() 
+                         ? explicit_queue_ahead.value() 
+                         : book.volume_at_price(side, price);
+
+        return place_order(order_id, symbol, side, price, quantity, q_ahead, queue_number, limits, timestamp_ns);
+    }
+
+    // amends an existing order; volume reduction preserves priority, price change or size increase loses priority
+    bool amend_order(OrderId order_id,
+                     Price new_price,
+                     Quantity new_quantity,
+                     const OrderBook* book = nullptr,
+                     std::optional<Quantity> explicit_queue_ahead = std::nullopt,
+                     const InstrumentLimits& limits = {}) {
+        if (new_quantity <= 0 || new_price <= 0.0) return false;
+        if (!limits.is_within_bounds(new_price)) return false;
+
+        for (auto& ord : active_orders_) {
+            if (ord.order_id == order_id && !ord.is_complete()) {
+                if (new_quantity <= ord.filled_quantity) return false;
+
+                bool same_price = std::abs(new_price - ord.price) < 1e-4;
+                bool reduced_or_same_qty = (new_quantity <= ord.quantity);
+
+                if (same_price && reduced_or_same_qty && !explicit_queue_ahead.has_value()) {
+                    // size reduction preserves priority
+                    ord.quantity = new_quantity;
+                    return true;
+                }
+
+                // price change, size expansion, or explicit queue update
+                ord.price = new_price;
+                ord.quantity = new_quantity;
+
+                if (explicit_queue_ahead.has_value()) {
+                    ord.queue_ahead = explicit_queue_ahead.value();
+                } else if (book != nullptr) {
+                    ord.queue_ahead = book->volume_at_price(ord.side, new_price);
+                } else {
+                    ord.queue_ahead = 0;
+                }
+
+                return true;
+            }
+        }
+        return false;
     }
 
     // processes a market trade print and returns any resulting fills
     std::vector<Fill> on_market_trade(const std::string& symbol, Price trade_price, Quantity trade_volume) {
         std::vector<Fill> fills;
 
-        for(auto& ord : active_orders_){
+        for (auto& ord : active_orders_) {
             if (ord.is_complete() || ord.symbol != symbol) continue;
 
             Quantity available_trade_vol = trade_volume;
 
-            if(ord.side == Side::Buy) {
+            if (ord.side == Side::Buy) {
                 // trade printed strictly below our bid: level was completely swept
                 if (trade_price < ord.price) {
                     ord.queue_ahead = 0;
@@ -74,10 +149,9 @@ public:
 
                     fills.push_back(Fill{ord.side, ord.price, fill_qty, true});
                 }
-
                 // trade printed exactly at our bid
                 else if (std::abs(trade_price - ord.price) < 1e-4) {
-                    if(ord.queue_ahead > 0) {
+                    if (ord.queue_ahead > 0) {
                         Quantity consumed = std::min(ord.queue_ahead, available_trade_vol);
                         ord.queue_ahead -= consumed;
                         available_trade_vol -= consumed;
@@ -96,8 +170,7 @@ public:
                         fills.push_back(Fill{ord.side, ord.price, fill_qty, true});
                     }
                 }
-            }
-            else { // Sell order
+            } else { // sell order
                 // trade printed strictly above our ask: ask level was swept
                 if (trade_price > ord.price) {
                     ord.queue_ahead = 0;
@@ -107,19 +180,18 @@ public:
 
                     fills.push_back(Fill{ord.side, ord.price, fill_qty, true});
                 }
-
                 // trade printed on our ask
                 else if (std::abs(trade_price - ord.price) < 1e-4) {
-                    if(ord.queue_ahead > 0) {
+                    if (ord.queue_ahead > 0) {
                         Quantity consumed = std::min(ord.queue_ahead, available_trade_vol);
                         ord.queue_ahead -= consumed;
                         available_trade_vol -= consumed;
                     }
 
-                    if(ord.queue_ahead == 0 && available_trade_vol > 0) {
+                    if (ord.queue_ahead == 0 && available_trade_vol > 0) {
                         Quantity fill_qty = std::min(ord.remaining_quantity(), available_trade_vol);
                         ord.filled_quantity += fill_qty;
-                        if(ord.remaining_quantity() == 0) {
+                        if (ord.remaining_quantity() == 0) {
                             ord.status = OrderStatus::Filled;
                         } else {
                             ord.status = OrderStatus::PartiallyFilled;
@@ -134,14 +206,14 @@ public:
         // clean up filled orders
         active_orders_.erase(
             std::remove_if(active_orders_.begin(), active_orders_.end(),
-                            [](const SimulatedOrder& o) {return o.is_complete();}),
+                           [](const SimulatedOrder& o) { return o.is_complete(); }),
             active_orders_.end()
         );
 
         return fills;
     }
 
-    bool cancel_order(OrderId order_id){
+    bool cancel_order(OrderId order_id) {
         for (auto& ord : active_orders_) {
             if (ord.order_id == order_id && !ord.is_complete()) {
                 ord.status = OrderStatus::Canceled;
@@ -151,8 +223,19 @@ public:
         return false;
     }
 
+    const SimulatedOrder* get_order(OrderId order_id) const noexcept {
+        for (const auto& ord : active_orders_) {
+            if (ord.order_id == order_id) return &ord;
+        }
+        return nullptr;
+    }
+
     const std::vector<SimulatedOrder>& active_orders() const noexcept {
         return active_orders_;
+    }
+
+    void clear() {
+        active_orders_.clear();
     }
 };
 
