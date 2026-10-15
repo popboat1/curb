@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <cmath>
 
 namespace curb {
 
@@ -11,6 +12,20 @@ using Price = double;
 using Quantity = int64_t;
 using Timestamp = int64_t; // nanosecond since unix epoch
 using OrderId = uint64_t;
+
+// prices stay double at the api, but levels are keyed/compared on a fixed-point grid.
+// 1e-9 matches databento; it absorbs double arithmetic noise (0.1+0.2 != 0.3)
+// without assuming a tick size, so it works for idx, us cents, crypto and fx alike.
+using PriceKey = int64_t;
+inline constexpr double kPriceScale = 1e9;
+
+inline PriceKey to_key(Price p) noexcept {
+    return static_cast<PriceKey>(std::llround(p * kPriceScale));
+}
+
+inline Price from_key(PriceKey k) noexcept {
+    return static_cast<Price>(k) / kPriceScale;
+}
 
 // strong enums
 enum class Side : uint8_t{
@@ -55,7 +70,8 @@ struct InstrumentLimits {
 
     bool is_within_bounds(Price price) const noexcept {
         if (!is_valid()) return true;
-        return price <= ara_price * 1.001 && price >= arb_price * 0.999;
+        PriceKey k = to_key(price);
+        return k <= to_key(ara_price) && k >= to_key(arb_price);
     }
 
     double headroom_ara(Price price) const noexcept {
@@ -66,13 +82,13 @@ struct InstrumentLimits {
     // checks if stock is locked at ara ceiling with zero ask liquidity
     bool is_ara_locked(Price best_bid, Quantity ask_qty) const noexcept {
         if (!is_valid()) return false;
-        return (best_bid >= ara_price * 0.999) && (ask_qty == 0);
+        return to_key(best_bid) >= to_key(ara_price) && ask_qty == 0;
     }
 
     // checks if stock is locked at arb floor with zero bid liquidity
     bool is_arb_locked(Price best_ask, Quantity bid_qty) const noexcept {
         if (!is_valid()) return false;
-        return (best_ask <= arb_price * 1.001) && (bid_qty == 0);
+        return to_key(best_ask) <= to_key(arb_price) && bid_qty == 0;
     }
 };
 

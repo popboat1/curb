@@ -134,3 +134,20 @@ TEST_CASE("FlightRecorder: Zero allocation ring buffer", "[flight_recorder]") {
     REQUIRE(dumped[0].timestamp_ns == 1000);
     REQUIRE(dumped[1].timestamp_ns == 2000);
 }
+
+TEST_CASE("FifoQueue: exact price comparison for sub-cent instruments", "[fifo_queue]") {
+    FifoQueueMatcher m;
+
+    // noisy double equal to our bid still counts as "at our price"
+    REQUIRE(m.place_order(1, "BTC", Side::Buy, 0.3, 10, 0));
+    REQUIRE(m.on_market_trade("BTC", 0.1 + 0.2, 4).size() == 1);
+
+    // one tick (0.00001) above our bid is NOT our price; the old 1e-4 epsilon filled this
+    REQUIRE(m.place_order(2, "XRP", Side::Buy, 0.50001, 10, 0));
+    REQUIRE(m.on_market_trade("XRP", 0.50002, 5).empty());
+
+    // statutory bounds are exact; no 0.1% slack above ARA
+    InstrumentLimits limits{135.0, 65.0, 100.0};
+    REQUIRE(limits.is_within_bounds(135.0));
+    REQUIRE_FALSE(limits.is_within_bounds(135.1));
+}

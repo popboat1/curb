@@ -10,14 +10,14 @@
 namespace curb {
 
 struct PriceLevel {
-    Price price{0.0};
+    PriceKey price_key{0};
     Quantity quantity{0};
     uint32_t order_count{0};
 };
 
 struct BookOrder {
     OrderId order_id{0};
-    Price price{0.0};
+    PriceKey price_key{0};
     Quantity quantity{0};
     Side side{Side::Buy};
 };
@@ -27,8 +27,8 @@ private:
     std::string symbol_;
 
     // bids sorted descending (greater), asks sorted ascending (less)
-    std::map<Price, Quantity, std::greater<Price>> bids_;
-    std::map<Price, Quantity, std::less<Price>> asks_;
+    std::map<PriceKey, Quantity, std::greater<PriceKey>> bids_;
+    std::map<PriceKey, Quantity, std::less<PriceKey>> asks_;
 
     // l3 order tracking: order_id -> BookOrder
     std::unordered_map<OrderId, BookOrder> orders_;
@@ -47,12 +47,14 @@ public:
     // --- l2 aggregated updates
     
     void update_level(Side side, Price price, Quantity quantity) {
+        PriceKey k = to_key(price);
+
         if(side == Side::Buy) {
-            if (quantity <= 0) bids_.erase(price);
-            else bids_[price] = quantity;
+            if (quantity <= 0) bids_.erase(k);
+            else bids_[k] = quantity;
         } else {
-            if (quantity <= 0) asks_.erase(price);
-            else asks_[price] = quantity;
+            if (quantity <= 0) asks_.erase(k);
+            else asks_[k] = quantity;
         }
     }
 
@@ -61,9 +63,11 @@ public:
     void add_order(OrderId order_id, Side side, Price price, Quantity quantity){
         if (quantity <= 0 || price <= 0.0) return;
 
-        orders_[order_id] = BookOrder{order_id, price, quantity, side};
-        if (side == Side::Buy) bids_[price] += quantity;
-        else asks_[price] += quantity;
+        PriceKey k = to_key(price);
+
+        orders_[order_id] = BookOrder{order_id, k, quantity, side};
+        if (side == Side::Buy) bids_[k] += quantity;
+        else asks_[k] += quantity;
     }
 
     void modify_order(OrderId order_id, Price new_price, Quantity new_quantity) {
@@ -71,18 +75,20 @@ public:
         if (it == orders_.end()) return;
 
         // remove old quantity from book
-        BookOrder& ord = it->second;
+         BookOrder& ord = it->second;
+        PriceKey nk = to_key(new_price);
+
         if (ord.side == Side::Buy) {
-            bids_[ord.price] -= ord.quantity;
-            if (bids_[ord.price] <= 0) bids_.erase(ord.price);
-            bids_[new_price] += new_quantity;
+            bids_[ord.price_key] -= ord.quantity;
+            if (bids_[ord.price_key] <= 0) bids_.erase(ord.price_key);
+            bids_[nk] += new_quantity;
         } else {
-            asks_[ord.price] -= ord.quantity;
-            if (asks_[ord.price] <= 0) asks_.erase(ord.price);
-            asks_[new_price] += new_quantity;
+            asks_[ord.price_key] -= ord.quantity;
+            if (asks_[ord.price_key] <= 0) asks_.erase(ord.price_key);
+            asks_[nk] += new_quantity;
         }
 
-        ord.price = new_price;
+        ord.price_key = nk;
         ord.quantity = new_quantity;
     }
 
@@ -95,11 +101,11 @@ public:
                              ? ord.quantity : cancel_quantity;
 
         if(ord.side == Side::Buy){
-            bids_[ord.price] -= to_remove;
-            if (bids_[ord.price] <= 0) bids_.erase(ord.price);
+            bids_[ord.price_key] -= to_remove;
+            if (bids_[ord.price_key] <= 0) bids_.erase(ord.price_key);
         } else {
-            asks_[ord.price] -= to_remove;
-            if (asks_[ord.price] <= 0) asks_.erase(ord.price);
+            asks_[ord.price_key] -= to_remove;
+            if (asks_[ord.price_key] <= 0) asks_.erase(ord.price_key);
         }
 
         ord.quantity -= to_remove;
@@ -113,7 +119,7 @@ public:
     // --- top of book & microstructural metrics
 
     Price best_bid() const noexcept {
-        return bids_.empty() ? 0.0 : bids_.begin()->first;
+        return bids_.empty() ? 0.0 : from_key(bids_.begin()->first);
     }
 
     Quantity best_bid_qty() const noexcept {
@@ -121,7 +127,7 @@ public:
     }
 
     Price best_ask() const noexcept {
-        return asks_.empty() ? 0.0 : asks_.begin()->first;
+        return asks_.empty() ? 0.0 : from_key(asks_.begin()->first);
     }
     
     Quantity best_ask_qty() const noexcept {
@@ -176,10 +182,10 @@ public:
 
     Quantity volume_at_price(Side side, Price price) const noexcept {
         if (side == Side::Buy) {
-            auto it = bids_.find(price);
+            auto it = bids_.find(to_key(price));
             return (it != bids_.end()) ? it->second : 0;
         } else {
-            auto it = asks_.find(price);
+            auto it = asks_.find(to_key(price));
             return (it != asks_.end()) ? it->second : 0;
         }
     }

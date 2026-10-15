@@ -62,3 +62,15 @@ TEST_CASE("OrderBook: Level 3 MBO individual orders", "[order_book]") {
     REQUIRE(book.best_bid() == 252.0);
     REQUIRE(book.volume_at_price(Side::Buy, 250.0) == 0);
 }
+
+TEST_CASE("OrderBook: double noise maps to the same level", "[order_book]") {
+    OrderBook l2("BTC");
+    l2.update_level(Side::Buy, 0.1 + 0.2, 1000);          // stored as 0.30000000000000004
+    REQUIRE(l2.volume_at_price(Side::Buy, 0.3) == 1000);
+
+    OrderBook l3("BBCA");
+    l3.add_order(1, Side::Buy, 9000.0, 500);
+    l3.add_order(2, Side::Buy, 9000.0 + 1e-12, 300);      // arithmetic noise, same level
+    REQUIRE(l3.volume_at_price(Side::Buy, 9000.0) == 800);
+    REQUIRE(l3.best_bid() == 9000.0);
+}

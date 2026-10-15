@@ -103,7 +103,7 @@ public:
             if (ord.order_id == order_id && !ord.is_complete()) {
                 if (new_quantity <= ord.filled_quantity) return false;
 
-                bool same_price = std::abs(new_price - ord.price) < 1e-4;
+                bool same_price = to_key(new_price) == to_key(ord.price);
                 bool reduced_or_same_qty = (new_quantity <= ord.quantity);
 
                 if (same_price && reduced_or_same_qty && !explicit_queue_ahead.has_value()) {
@@ -134,14 +134,18 @@ public:
     std::vector<Fill> on_market_trade(const std::string& symbol, Price trade_price, Quantity trade_volume) {
         std::vector<Fill> fills;
 
+        const PriceKey trade_key = to_key(trade_price);
+
         for (auto& ord : active_orders_) {
+            const PriceKey ord_key = to_key(ord.price);
+
             if (ord.is_complete() || ord.symbol != symbol) continue;
 
             Quantity available_trade_vol = trade_volume;
 
             if (ord.side == Side::Buy) {
                 // trade printed strictly below our bid: level was completely swept
-                if (trade_price < ord.price) {
+                if (trade_key < ord_key) {
                     ord.queue_ahead = 0;
                     Quantity fill_qty = ord.remaining_quantity();
                     ord.filled_quantity += fill_qty;
@@ -150,7 +154,7 @@ public:
                     fills.push_back(Fill{ord.side, ord.price, fill_qty, true});
                 }
                 // trade printed exactly at our bid
-                else if (std::abs(trade_price - ord.price) < 1e-4) {
+                else if (trade_key == ord_key) {
                     if (ord.queue_ahead > 0) {
                         Quantity consumed = std::min(ord.queue_ahead, available_trade_vol);
                         ord.queue_ahead -= consumed;
@@ -172,7 +176,7 @@ public:
                 }
             } else { // sell order
                 // trade printed strictly above our ask: ask level was swept
-                if (trade_price > ord.price) {
+                if (trade_key > ord_key) {
                     ord.queue_ahead = 0;
                     Quantity fill_qty = ord.remaining_quantity();
                     ord.filled_quantity += fill_qty;
@@ -181,7 +185,7 @@ public:
                     fills.push_back(Fill{ord.side, ord.price, fill_qty, true});
                 }
                 // trade printed on our ask
-                else if (std::abs(trade_price - ord.price) < 1e-4) {
+                else if (trade_key == ord_key) {
                     if (ord.queue_ahead > 0) {
                         Quantity consumed = std::min(ord.queue_ahead, available_trade_vol);
                         ord.queue_ahead -= consumed;
