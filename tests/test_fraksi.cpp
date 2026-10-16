@@ -45,3 +45,34 @@ TEST_CASE("IDX Fraksi: Tick distance", "[fraksi]") {
     // downward distance
     REQUIRE(IdxFraksi::ticks_between(210.0, 200.0) == -5);
 }
+
+TEST_CASE("InstrumentSpec & ITickRule: Universal multi-asset support", "[fraksi][instrument]") {
+    // 1. IDX equity preset (100-share lot, tiered fraksi)
+    auto bbca = InstrumentSpec::idx_equity("BBCA", 9000.0, 10800.0, 7200.0, 1);
+    IdxFraksi idx_tick;
+    REQUIRE(bbca.is_valid_lot(100));
+    REQUIRE(bbca.is_valid_lot(500));
+    REQUIRE_FALSE(bbca.is_valid_lot(50)); // odd lot rejected
+    REQUIRE(idx_tick.is_valid(9025.0));
+    REQUIRE_FALSE(idx_tick.is_valid(9010.0));
+    REQUIRE(bbca.notional(9000.0, 100) == Catch::Approx(900000.0));
+
+    // 2. CME BTC futures (multiplier = 5 BTC, fixed $5.00 tick)
+    InstrumentSpec cme_btc{2, "BTC.c.0", /* multiplier = */ 5.0, /* lot_size = */ 1, /* qty_precision = */ 0};
+    FixedTickRule cme_tick(5.0);
+    REQUIRE(cme_tick.is_valid(65005.0));
+    REQUIRE_FALSE(cme_tick.is_valid(65002.5));
+    REQUIRE(cme_tick.snap(65002.6) == Catch::Approx(65005.0));
+    // 2 contracts at $60,000 * 5 BTC/contract = $600,000 notional
+    REQUIRE(cme_btc.notional(60000.0, 2) == Catch::Approx(600000.0));
+
+    // 3. Spot crypto with fractional quantity (qty_precision = 8, fixed $0.01 tick)
+    InstrumentSpec spot_btc{3, "BTC-USD", 1.0, /* lot_size = */ 100000, /* qty_precision = */ 8};
+    FixedTickRule cent_tick(0.01);
+    Quantity scaled_qty = spot_btc.to_qty(0.025); // 2,500,000 satoshis
+    REQUIRE(scaled_qty == 2500000);
+    REQUIRE(spot_btc.is_valid_lot(scaled_qty));
+    REQUIRE(spot_btc.from_qty(scaled_qty) == Catch::Approx(0.025));
+    REQUIRE(spot_btc.notional(60000.0, scaled_qty) == Catch::Approx(1500.0));
+    REQUIRE(cent_tick.is_valid(0.1 + 0.2)); // 0.30 valid even with float noise
+}

@@ -92,6 +92,50 @@ struct InstrumentLimits {
     }
 };
 
+// universal instrument specification across equities, futures, fx, and spot crypto
+struct InstrumentSpec {
+    uint32_t symbol_id{0};
+    std::string symbol{};
+    double multiplier{1.0};    // contract value multiplier (e.g., 1.0 equity, 5.0 CME BTC futures)
+    Quantity lot_size{1};      // minimum tradable lot in scaled Quantity units (e.g., 100 shares on IDX)
+    uint8_t qty_precision{0};  // decimal places for fractional quantities (0 = integer, 8 = satoshis)
+    InstrumentLimits limits{};
+
+    constexpr Quantity qty_scale() const noexcept {
+        Quantity s = 1;
+        for (uint8_t i = 0; i < qty_precision; ++i) s *= 10;
+        return s;
+    }
+
+    // converts user-facing double quantity (e.g. 0.025 BTC) into exact integer Quantity
+    Quantity to_qty(double raw_qty) const noexcept {
+        return static_cast<Quantity>(std::llround(raw_qty * static_cast<double>(qty_scale())));
+    }
+
+    // converts internal integer Quantity back to user-facing double quantity
+    double from_qty(Quantity q) const noexcept {
+        return static_cast<double>(q) / static_cast<double>(qty_scale());
+    }
+
+    // checks that internal quantity is a positive multiple of the minimum lot size
+    constexpr bool is_valid_lot(Quantity q) const noexcept {
+        return q > 0 && lot_size > 0 && (q % lot_size == 0);
+    }
+
+    // economic notional = price * unscaled_quantity * contract_multiplier
+    double notional(Price price, Quantity q) const noexcept {
+        return price * from_qty(q) * multiplier;
+    }
+
+    static InstrumentSpec idx_equity(std::string sym,
+                                     Price prev_close = 0.0,
+                                     Price ara = 0.0,
+                                     Price arb = 0.0,
+                                     uint32_t id = 0) {
+        return InstrumentSpec{id, std::move(sym), 1.0, 100, 0, InstrumentLimits{ara, arb, prev_close}};
+    }
+};
+
 } // namespace curb
 
 
