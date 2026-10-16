@@ -198,3 +198,33 @@ TEST_CASE("FifoQueue: cancel-driven level clamping and full fill attribution", "
     // FlightRecorder stays small on the stack (heap-backed 64K ring buffer)
     REQUIRE(sizeof(FlightRecorder) < 256);
 }
+
+TEST_CASE("FifoQueue: OrderRequest and PreTrade validation with RejectReason", "[fifo_queue]") {
+    FifoQueueMatcher m;
+    OrderBook book("BBCA");
+    book.update_level(Side::Buy, 9025.0, 4000);
+
+    auto spec = InstrumentSpec::idx_equity("BBCA", /* prev_close = */ 9000.0, /* ara = */ 10800.0, /* arb = */ 7200.0);
+    IdxFraksi tick_rule;
+
+    // 1. odd lot (150 shares != multiple of 100) rejected with InvalidLot
+    OrderRequest bad_lot{1, "BBCA", Side::Buy, OrderType::Limit, TimeInForce::Day, 9025.0, 150};
+    REQUIRE(m.submit_order(bad_lot, &book, &spec, &tick_rule) == RejectReason::InvalidLot);
+
+    // 2. off-tick price (9010 is not a multiple of 25 above 5000) rejected with InvalidTick
+    OrderRequest bad_tick{2, "BBCA", Side::Buy, OrderType::Limit, TimeInForce::Day, 9010.0, 200};
+    REQUIRE(m.submit_order(bad_tick, &book, &spec, &tick_rule) == RejectReason::InvalidTick);
+
+    // 3. above ARA ceiling (10850 > 10800) rejected with PriceOutOfLimits
+    OrderRequest bad_ara{3, "BBCA", Side::Buy, OrderType::Limit, TimeInForce::Day, 10850.0, 200};
+    REQUIRE(m.submit_order(bad_ara, &book, &spec, &tick_rule) == RejectReason::PriceOutOfLimits);
+
+    // 4. valid order succeeds and inherits 4,000 queue_ahead from book
+    OrderRequest good_ord{4, "BBCA", Side::Buy, OrderType::Limit, TimeInForce::Day, 9025.0, 500};
+    REQUIRE(m.submit_order(good_ord, &book, &spec, &tick_rule) == RejectReason::None);
+    REQUIRE(m.get_order(4) != nullptr);
+    REQUIRE(m.get_order(4)->queue_ahead == 4000);
+
+    // 5. duplicate order_id rejected with DuplicateOrderId
+    REQUIRE(m.submit_order(good_ord, &book, &spec, &tick_rule) == RejectReason::DuplicateOrderId);
+}

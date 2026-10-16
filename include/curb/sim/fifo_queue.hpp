@@ -6,6 +6,7 @@
 #include <optional>
 #include <cmath>
 #include "curb/core/types.hpp"
+#include "curb/core/fraksi.hpp"
 #include "curb/core/orderbook.hpp"
 #include "curb/fee/fee_model.hpp"
 
@@ -39,6 +40,51 @@ private:
     std::vector<SimulatedOrder> active_orders_;
 
 public:
+    // validates lot, tick, and statutory limits and places order with typed RejectReason
+    RejectReason submit_order(const OrderRequest& req,
+                              const OrderBook* book = nullptr,
+                              const InstrumentSpec* spec = nullptr,
+                              const ITickRule* tick_rule = nullptr) {
+        if (req.quantity <= 0 || req.price <= 0.0) {
+            return RejectReason::InvalidPriceOrQty;
+        }
+        if (get_order(req.order_id) != nullptr) {
+            return RejectReason::DuplicateOrderId;
+        }
+        if (spec != nullptr) {
+            if (!spec->is_valid_lot(req.quantity)) {
+                return RejectReason::InvalidLot;
+            }
+            if (!spec->limits.is_within_bounds(req.price)) {
+                return RejectReason::PriceOutOfLimits;
+            }
+        }
+        if (tick_rule != nullptr && !tick_rule->is_valid(req.price)) {
+            return RejectReason::InvalidTick;
+        }
+
+        Quantity q_ahead = 0;
+        if (req.explicit_queue_ahead.has_value()) {
+            q_ahead = req.explicit_queue_ahead.value();
+        } else if (book != nullptr) {
+            q_ahead = book->volume_at_price(req.side, req.price);
+        }
+
+        SimulatedOrder ord;
+        ord.order_id = req.order_id;
+        ord.symbol = req.symbol;
+        ord.side = req.side;
+        ord.price = req.price;
+        ord.quantity = req.quantity;
+        ord.queue_ahead = q_ahead;
+        ord.queue_number = req.queue_number;
+        ord.status = OrderStatus::Open;
+        ord.submit_time_ns = req.timestamp_ns;
+
+        active_orders_.push_back(std::move(ord));
+        return RejectReason::None;
+    }
+    
     // places an order with explicit queue ahead and optional limits
     bool place_order(OrderId order_id,
                      const std::string& symbol,

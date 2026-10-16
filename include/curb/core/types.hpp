@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <cmath>
+#include <optional>
 
 namespace curb {
 
@@ -52,6 +53,18 @@ enum class OrderStatus : uint8_t {
     Canceled = 5,
     Rejected = 6,
     Expired = 7
+};
+
+enum class RejectReason : uint8_t {
+    None = 0,
+    InvalidPriceOrQty = 1,
+    PriceOutOfLimits = 2,
+    InvalidTick = 3,
+    InvalidLot = 4,
+    DuplicateOrderId = 5,
+    UnknownOrder = 6,
+    SessionClosed = 7,
+    InsufficientCash = 8
 };
 
 inline std::string_view to_string(Side side) {
@@ -134,6 +147,20 @@ struct InstrumentSpec {
                                      uint32_t id = 0) {
         return InstrumentSpec{id, std::move(sym), 1.0, 100, 0, InstrumentLimits{ara, arb, prev_close}};
     }
+};
+
+// structured order submission request
+struct OrderRequest {
+    OrderId order_id{0};
+    std::string symbol{};
+    Side side{Side::Buy};
+    OrderType order_type{OrderType::Limit};
+    TimeInForce tif{TimeInForce::Day};
+    Price price{0.0};
+    Quantity quantity{0};
+    std::optional<Quantity> explicit_queue_ahead{};
+    uint32_t queue_number{0};
+    int64_t timestamp_ns{0};
 };
 
 } // namespace curb
