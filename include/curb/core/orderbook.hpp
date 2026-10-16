@@ -5,6 +5,7 @@
 #include <vector>
 #include <string>
 #include <algorithm>
+#include <stdexcept>
 #include "curb/core/types.hpp"
 
 namespace curb {
@@ -22,9 +23,16 @@ struct BookOrder {
     Side side{Side::Buy};
 };
 
+enum class BookMode : uint8_t {
+    Unset = 0,
+    L2 = 1,
+    L3 = 2,
+};
+
 class OrderBook {
 private:
     std::string symbol_;
+    BookMode mode_{BookMode::Unset};
 
     // bids sorted descending (greater), asks sorted ascending (less)
     std::map<PriceKey, Quantity, std::greater<PriceKey>> bids_;
@@ -33,20 +41,34 @@ private:
     // l3 order tracking: order_id -> BookOrder
     std::unordered_map<OrderId, BookOrder> orders_;
 
+    // prevent mixing l2 agg updates and l3 mbo updates on the same book state
+    void ensure_mode(BookMode requested) {
+        if (mode_ == BookMode::Unset) {
+            mode_ = requested;
+        } else if (mode_ != requested) {
+            throw std::logic_error("OrderBook: cannot mix L2 and L3 updates without clear()");
+        }
+    }
+
 public:
     explicit OrderBook(std::string symbol = "") : symbol_(std::move(symbol)){}
 
     const std::string& symbol() const noexcept { return symbol_; }
+    BookMode mode() const noexcept { return mode_; }
 
     void clear() {
         bids_.clear();
         asks_.clear();
         orders_.clear();
+        mode_ = BookMode::Unset;
     }
 
     // --- l2 aggregated updates
     
     void update_level(Side side, Price price, Quantity quantity) {
+        ensure_mode(BookMode::L2);
+        if (price <= 0.0) return;
+
         PriceKey k = to_key(price);
 
         if(side == Side::Buy) {
@@ -61,7 +83,13 @@ public:
     // --- l3 individual order lifecycle
 
     void add_order(OrderId order_id, Side side, Price price, Quantity quantity){
+        ensure_mode(BookMode::L3);
         if (quantity <= 0 || price <= 0.0) return;
+
+        // remove existing order first so duplicate order_id never leaks phantom liquidity
+        if (orders_.find(order_id) != orders_.end()) {
+            cancel_order(order_id);
+        }
 
         PriceKey k = to_key(price);
 
@@ -71,6 +99,14 @@ public:
     }
 
     void modify_order(OrderId order_id, Price new_price, Quantity new_quantity) {
+        ensure_mode(BookMode::L3);
+        if(new_quantity <= 0) {
+            // modifying quantity to zero is a full cancel; avoid inserting a 0-qty ghost level
+            cancel_order(order_id);
+            return;
+        }
+        if(new_price <= 0.0) return;
+
         auto it = orders_.find(order_id);
         if (it == orders_.end()) return;
 
@@ -79,13 +115,21 @@ public:
         PriceKey nk = to_key(new_price);
 
         if (ord.side == Side::Buy) {
-            bids_[ord.price_key] -= ord.quantity;
-            if (bids_[ord.price_key] <= 0) bids_.erase(ord.price_key);
-            bids_[nk] += new_quantity;
+            if (ord.price_key == nk) {
+                bids_[nk] += (new_quantity - ord.quantity);
+            } else {
+                bids_[ord.price_key] -= ord.quantity;
+                if (bids_[ord.price_key] <= 0) bids_.erase(ord.price_key);
+                bids_[nk] += new_quantity;
+            }
         } else {
-            asks_[ord.price_key] -= ord.quantity;
-            if (asks_[ord.price_key] <= 0) asks_.erase(ord.price_key);
-            asks_[nk] += new_quantity;
+            if (ord.price_key == nk) {
+                asks_[nk] += (new_quantity - ord.quantity);
+            } else {
+                asks_[ord.price_key] -= ord.quantity;
+                if (asks_[ord.price_key] <= 0) asks_.erase(ord.price_key);
+                asks_[nk] += new_quantity;
+            }
         }
 
         ord.price_key = nk;
@@ -93,6 +137,7 @@ public:
     }
 
     void cancel_order(OrderId order_id, Quantity cancel_quantity = 0){
+        ensure_mode(BookMode::L3);
         auto it = orders_.find(order_id);
         if (it == orders_.end()) return;
 

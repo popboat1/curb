@@ -74,3 +74,37 @@ TEST_CASE("OrderBook: double noise maps to the same level", "[order_book]") {
     REQUIRE(l3.volume_at_price(Side::Buy, 9000.0) == 800);
     REQUIRE(l3.best_bid() == 9000.0);
 }
+
+TEST_CASE("OrderBook: L2/L3 mode separation and zero-qty modify defense", "[order_book]") {
+    OrderBook book("BBCA");
+    REQUIRE(book.mode() == BookMode::Unset);
+
+    // start in l2 mode
+    book.update_level(Side::Buy, 9000.0, 500);
+    REQUIRE(book.mode() == BookMode::L2);
+
+    // mixing l3 calls on an l2 book must throw
+    REQUIRE_THROWS_AS(book.add_order(1, Side::Buy, 9000.0, 100), std::logic_error);
+    REQUIRE_THROWS_AS(book.cancel_order(1), std::logic_error);
+
+    // clear resets mode and allows l3
+    book.clear();
+    REQUIRE(book.mode() == BookMode::Unset);
+
+    book.add_order(1, Side::Buy, 9000.0, 500);
+    REQUIRE(book.mode() == BookMode::L3);
+    REQUIRE_THROWS_AS(book.update_level(Side::Buy, 9000.0, 500), std::logic_error);
+
+    // modifying an order to 0 quantity removes it without leaving a ghost level
+    book.modify_order(1, 9025.0, 0);
+    REQUIRE(book.is_empty());
+    REQUIRE(book.best_bid() == 0.0);
+    REQUIRE(book.best_bid_qty() == 0);
+
+    // duplicate add_order id replaces previous state without leaking phantom volume
+    book.add_order(42, Side::Buy, 9000.0, 500);
+    book.add_order(42, Side::Buy, 9025.0, 300);
+    REQUIRE(book.volume_at_price(Side::Buy, 9000.0) == 0);
+    REQUIRE(book.best_bid() == 9025.0);
+    REQUIRE(book.best_bid_qty() == 300);
+}
