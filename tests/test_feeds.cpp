@@ -109,6 +109,7 @@ TEST_CASE("Feed: MultiStreamMerger chronological K-way merge", "[feed]") {
     CompositeMarketFeed merger;
     merger.add_feed(std::move(stream1));
     merger.add_feed(std::move(stream2));
+    REQUIRE(merger.has_next());
 
     MarketEvent ev;
     REQUIRE(merger.next_event(ev)); 
@@ -140,4 +141,17 @@ TEST_CASE("Feed: PointInTimeStore lookahead defense", "[feed]") {
     auto on_time = pit.get_as_of("GIAA", "broker_flow", 5000);
     REQUIRE(on_time.has_value());
     REQUIRE(on_time->at(0) == 0.25);
+
+    // preload a second day's record published at 10000
+    pit.update("GIAA", "broker_flow", 10000, 6000, {0.80, 3.0});
+
+    // query at 7000 must still return the first record (0.25), not nullopt and not 0.80
+    auto mid_time = pit.get_as_of("GIAA", "broker_flow", 7000);
+    REQUIRE(mid_time.has_value());
+    REQUIRE(mid_time->at(0) == 0.25);
+
+    // query at 12000 returns the newer record (0.80)
+    auto late_time = pit.get_as_of("GIAA", "broker_flow", 12000);
+    REQUIRE(late_time.has_value());
+    REQUIRE(late_time->at(0) == 0.80);
 }
