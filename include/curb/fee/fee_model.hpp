@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <algorithm>
+#include <string>
 #include "curb/core/types.hpp"
 
 namespace curb {
@@ -11,6 +12,9 @@ struct Fill {
     Price price{0.0};
     Quantity quantity{0};
     bool is_maker{false}; // true if passive limit order, false if taker
+    OrderId order_id{0};
+    std::string symbol{};
+    int64_t timestamp_ns{0};
 
     double notional() const noexcept {
         return price * static_cast<double>(quantity);

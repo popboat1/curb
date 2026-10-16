@@ -136,7 +136,10 @@ public:
     }
 
         // processes a market trade print and returns any resulting fills
-    std::vector<Fill> on_market_trade(const std::string& symbol, Price trade_price, Quantity trade_volume) {
+    std::vector<Fill> on_market_trade(const std::string& symbol,
+                                      Price trade_price,
+                                      Quantity trade_volume,
+                                      int64_t timestamp_ns = 0) {
         std::vector<Fill> fills;
         if (trade_volume <= 0 || trade_price <= 0.0) return fills;
 
@@ -157,7 +160,7 @@ public:
                     ord.filled_quantity += fill_qty;
                     ord.status = OrderStatus::Filled;
 
-                    fills.push_back(Fill{ord.side, ord.price, fill_qty, true});
+                    fills.push_back(Fill{ord.side, ord.price, fill_qty, true, ord.order_id, ord.symbol, timestamp_ns});
                 }
                 // trade printed exactly at our bid
                 else if (trade_key == ord_key) {
@@ -179,7 +182,7 @@ public:
                             ord.status = OrderStatus::PartiallyFilled;
                         }
 
-                        fills.push_back(Fill{ord.side, ord.price, fill_qty, true});
+                        fills.push_back(Fill{ord.side, ord.price, fill_qty, true, ord.order_id, ord.symbol, timestamp_ns});
                     }
                 }
             } else { // sell order
@@ -190,7 +193,7 @@ public:
                     ord.filled_quantity += fill_qty;
                     ord.status = OrderStatus::Filled;
 
-                    fills.push_back(Fill{ord.side, ord.price, fill_qty, true});
+                    fills.push_back(Fill{ord.side, ord.price, fill_qty, true, ord.order_id, ord.symbol, timestamp_ns});
                 }
                 // trade printed on our ask
                 else if (trade_key == ord_key) {
@@ -211,7 +214,7 @@ public:
                             ord.status = OrderStatus::PartiallyFilled;
                         }
 
-                        fills.push_back(Fill{ord.side, ord.price, fill_qty, true});
+                        fills.push_back(Fill{ord.side, ord.price, fill_qty, true, ord.order_id, ord.symbol, timestamp_ns});
                     }
                 }
             }
@@ -225,6 +228,19 @@ public:
         );
 
         return fills;
+    }
+
+    // clamps queue_ahead when external cancels reduce standing volume at a price level
+    void on_level_update(const std::string& symbol, Side side, Price price, Quantity new_level_qty) {
+        const PriceKey level_key = to_key(price);
+        const Quantity clamped_qty = std::max<Quantity>(0, new_level_qty);
+
+        for (auto& ord : active_orders_) {
+            if (ord.is_complete() || ord.symbol != symbol || ord.side != side) continue;
+            if (to_key(ord.price) == level_key) {
+                ord.queue_ahead = std::min(ord.queue_ahead, clamped_qty);
+            }
+        }
     }
 
     bool cancel_order(OrderId order_id) {

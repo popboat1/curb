@@ -176,3 +176,25 @@ TEST_CASE("FifoQueue: multiple own orders at same level share trade volume in FI
     REQUIRE(m.cancel_order(2));
     REQUIRE(m.active_orders().empty());
 }
+
+TEST_CASE("FifoQueue: cancel-driven level clamping and full fill attribution", "[fifo_queue]") {
+    FifoQueueMatcher m;
+
+    // place buy at 500.0 behind a 10,000-share spoofed wall
+    REQUIRE(m.place_order(77, "TLKM", Side::Buy, 500.0, 200, /* queue_ahead = */ 10000));
+
+    // spoofed wall cancels down to 300 shares; queue_ahead clamps to 300
+    m.on_level_update("TLKM", Side::Buy, 500.0, 300);
+    REQUIRE(m.get_order(77)->queue_ahead == 300);
+
+    // 450-share trade prints at 500.0 at t=999: 300 clears queue, 150 fills order 77
+    auto fills = m.on_market_trade("TLKM", 500.0, 450, /* timestamp_ns = */ 999);
+    REQUIRE(fills.size() == 1);
+    REQUIRE(fills[0].order_id == 77);
+    REQUIRE(fills[0].symbol == "TLKM");
+    REQUIRE(fills[0].timestamp_ns == 999);
+    REQUIRE(fills[0].quantity == 150);
+
+    // FlightRecorder stays small on the stack (heap-backed 64K ring buffer)
+    REQUIRE(sizeof(FlightRecorder) < 256);
+}

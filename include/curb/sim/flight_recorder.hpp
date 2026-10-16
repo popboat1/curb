@@ -31,11 +31,13 @@ private:
     static constexpr size_t CAPACITY = 65536; // 64K events ring buffer
     static constexpr size_t MASK = CAPACITY - 1;
 
-    std::array<FlightRecord, CAPACITY> buffer_;
+    std::vector<FlightRecord> buffer_;
     size_t head_{0};
     size_t count_{0};
 
 public:
+    FlightRecorder() : buffer_(CAPACITY) {}
+
     void record(const FlightRecord& rec) noexcept {
         buffer_[head_++ & MASK] = rec;
         if (count_ < CAPACITY) ++count_;
