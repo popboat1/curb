@@ -151,3 +151,28 @@ TEST_CASE("FifoQueue: exact price comparison for sub-cent instruments", "[fifo_q
     REQUIRE(limits.is_within_bounds(135.0));
     REQUIRE_FALSE(limits.is_within_bounds(135.1));
 }
+
+TEST_CASE("FifoQueue: multiple own orders at same level share trade volume in FIFO order", "[fifo_queue]") {
+    FifoQueueMatcher m;
+
+    // two buy orders at 200.0 behind the same 1,000 external queue
+    REQUIRE(m.place_order(1, "BBCA", Side::Buy, 200.0, 300, /* queue_ahead = */ 1000));
+    REQUIRE(m.place_order(2, "BBCA", Side::Buy, 200.0, 400, /* queue_ahead = */ 1000));
+    // duplicate order_id rejected
+    REQUIRE_FALSE(m.place_order(1, "BBCA", Side::Buy, 200.0, 100, 0));
+
+    // single print of 1,450 shares: 1,000 clears external queue, 300 fills order 1, remaining 150 partially fills order 2
+    auto fills = m.on_market_trade("BBCA", 200.0, 1450);
+    REQUIRE(fills.size() == 2);
+    REQUIRE(fills[0].quantity == 300);
+    REQUIRE(fills[1].quantity == 150);
+
+    // order 1 is complete and removed; order 2 has 250 remaining
+    REQUIRE(m.get_order(1) == nullptr);
+    REQUIRE(m.get_order(2) != nullptr);
+    REQUIRE(m.get_order(2)->remaining_quantity() == 250);
+
+    // cancel removes order immediately from active_orders
+    REQUIRE(m.cancel_order(2));
+    REQUIRE(m.active_orders().empty());
+}

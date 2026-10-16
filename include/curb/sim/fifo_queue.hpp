@@ -51,6 +51,7 @@ public:
                      int64_t timestamp_ns = 0) {
         if (quantity <= 0 || price <= 0.0) return false;
         if (!limits.is_within_bounds(price)) return false;
+        if(get_order(order_id) != nullptr) return false;
 
         SimulatedOrder ord;
         ord.order_id = order_id;
@@ -99,7 +100,8 @@ public:
         if (new_quantity <= 0 || new_price <= 0.0) return false;
         if (!limits.is_within_bounds(new_price)) return false;
 
-        for (auto& ord : active_orders_) {
+        for (auto it = active_orders_.begin(); it != active_orders_.end(); ++it) {
+            auto& ord = *it;
             if (ord.order_id == order_id && !ord.is_complete()) {
                 if (new_quantity <= ord.filled_quantity) return false;
 
@@ -124,24 +126,28 @@ public:
                     ord.queue_ahead = 0;
                 }
 
+                // losing priority moves this order behind earlier own orders
+                std::rotate(it, it + 1, active_orders_.end());
                 return true;
             }
         }
+        
         return false;
     }
 
-    // processes a market trade print and returns any resulting fills
+        // processes a market trade print and returns any resulting fills
     std::vector<Fill> on_market_trade(const std::string& symbol, Price trade_price, Quantity trade_volume) {
         std::vector<Fill> fills;
+        if (trade_volume <= 0 || trade_price <= 0.0) return fills;
 
         const PriceKey trade_key = to_key(trade_price);
+        Quantity buy_filled_at_px = 0;
+        Quantity sell_filled_at_px = 0;
 
         for (auto& ord : active_orders_) {
             const PriceKey ord_key = to_key(ord.price);
 
             if (ord.is_complete() || ord.symbol != symbol) continue;
-
-            Quantity available_trade_vol = trade_volume;
 
             if (ord.side == Side::Buy) {
                 // trade printed strictly below our bid: level was completely swept
@@ -155,6 +161,7 @@ public:
                 }
                 // trade printed exactly at our bid
                 else if (trade_key == ord_key) {
+                    Quantity available_trade_vol = std::max<Quantity>(0, trade_volume - buy_filled_at_px);
                     if (ord.queue_ahead > 0) {
                         Quantity consumed = std::min(ord.queue_ahead, available_trade_vol);
                         ord.queue_ahead -= consumed;
@@ -165,6 +172,7 @@ public:
                     if (ord.queue_ahead == 0 && available_trade_vol > 0) {
                         Quantity fill_qty = std::min(ord.remaining_quantity(), available_trade_vol);
                         ord.filled_quantity += fill_qty;
+                        buy_filled_at_px += fill_qty;
                         if (ord.remaining_quantity() == 0) {
                             ord.status = OrderStatus::Filled;
                         } else {
@@ -186,6 +194,7 @@ public:
                 }
                 // trade printed on our ask
                 else if (trade_key == ord_key) {
+                    Quantity available_trade_vol = std::max<Quantity>(0, trade_volume - sell_filled_at_px);
                     if (ord.queue_ahead > 0) {
                         Quantity consumed = std::min(ord.queue_ahead, available_trade_vol);
                         ord.queue_ahead -= consumed;
@@ -195,6 +204,7 @@ public:
                     if (ord.queue_ahead == 0 && available_trade_vol > 0) {
                         Quantity fill_qty = std::min(ord.remaining_quantity(), available_trade_vol);
                         ord.filled_quantity += fill_qty;
+                        sell_filled_at_px += fill_qty;
                         if (ord.remaining_quantity() == 0) {
                             ord.status = OrderStatus::Filled;
                         } else {
@@ -218,9 +228,9 @@ public:
     }
 
     bool cancel_order(OrderId order_id) {
-        for (auto& ord : active_orders_) {
-            if (ord.order_id == order_id && !ord.is_complete()) {
-                ord.status = OrderStatus::Canceled;
+        for (auto it = active_orders_.begin(); it != active_orders_.end(); ++it) {
+            if (it->order_id == order_id && !it->is_complete()) {
+                active_orders_.erase(it);
                 return true;
             }
         }
