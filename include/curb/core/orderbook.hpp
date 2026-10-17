@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include "curb/core/types.hpp"
+#include "curb/fee/fee_model.hpp"
 
 namespace curb {
 
@@ -233,6 +234,53 @@ public:
             auto it = asks_.find(to_key(price));
             return (it != asks_.end()) ? it->second : 0;
         }
+    }
+
+    // walks opposite side of book for a marketable taker order, returning immediate taker fills
+    std::vector<Fill> walk_book(OrderId order_id,
+                                Side side,
+                                Quantity quantity,
+                                Price limit_price = 0.0,
+                                int64_t timestamp_ns = 0){
+        std::vector<Fill> fills;
+        if (quantity <= 0) return fills;
+
+        Quantity remaining = quantity;
+        const bool has_limit = limit_price > 0.0;
+        const PriceKey limit_key = has_limit ? to_key(limit_price) : 0;
+
+        if (side == Side::Buy) {
+            auto it = asks_.begin();
+            while (it != asks_.end() && remaining > 0) {
+                if (has_limit && it->first > limit_key) break;
+                Quantity fill_qty = std::min(remaining, it->second);
+                Price fill_px = from_key(it->first);
+                fills.push_back(Fill{Side::Buy, fill_px, fill_qty, false, order_id, symbol_, timestamp_ns});
+                remaining -= fill_qty;
+                it->second -= fill_qty;
+                if (it->second <= 0) {
+                    it = asks_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        } else {
+            auto it = bids_.begin();
+            while (it != bids_.end() && remaining > 0) {
+                if (has_limit && it->first < limit_key) break;
+                Quantity fill_qty = std::min(remaining, it->second);
+                Price fill_px = from_key(it->first);
+                fills.push_back(Fill{Side::Sell, fill_px, fill_qty, false, order_id, symbol_, timestamp_ns});
+                remaining -= fill_qty;
+                it->second -= fill_qty;
+                if (it->second <= 0) {
+                    it = bids_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        return fills;
     }
 };
 

@@ -4,6 +4,7 @@
 #include "curb/core/orderbook.hpp"
 #include "curb/sim/fifo_queue.hpp"
 #include "curb/sim/flight_recorder.hpp"
+#include "curb/sim/simulated_gateway.hpp"
 
 using namespace curb;
 
@@ -227,4 +228,49 @@ TEST_CASE("FifoQueue: OrderRequest and PreTrade validation with RejectReason", "
 
     // 5. duplicate order_id rejected with DuplicateOrderId
     REQUIRE(m.submit_order(good_ord, &book, &spec, &tick_rule) == RejectReason::DuplicateOrderId);
+}
+
+TEST_CASE("SimulatedGateway: taker book-walk, crossing limit remainder, and cancel-fill latency race", "[gateway]") {
+    OrderBook book("BBCA");
+    book.update_level(Side::Sell, 9025.0, 300);
+    book.update_level(Side::Sell, 9050.0, 400);
+
+    FifoQueueMatcher matcher;
+    SimulatedGateway gw(/* entry_latency_ns = */ 500);
+
+    // 1. submit crossing limit buy for 500 shares at 9050 at t=1000 (arrives at t=1500)
+    OrderRequest cross_buy{10, "BBCA", Side::Buy, OrderType::Limit, TimeInForce::Day, 9050.0, 500, std::nullopt, 0, 1000};
+    gw.send_order(cross_buy);
+
+    // at t=1200, order is still in flight
+    auto early = gw.advance_to(1200, book, matcher);
+    REQUIRE(early.taker_fills.empty());
+
+    // at t=1500, order arrives and walks two ask levels: 300 @ 9025 + 200 @ 9050 as taker (is_maker = false)
+    auto step1 = gw.advance_to(1500, book, matcher);
+    REQUIRE(step1.taker_fills.size() == 2);
+    REQUIRE_FALSE(step1.taker_fills[0].is_maker);
+    REQUIRE(step1.taker_fills[0].price == 9025.0);
+    REQUIRE(step1.taker_fills[0].quantity == 300);
+    REQUIRE(step1.taker_fills[1].price == 9050.0);
+    REQUIRE(step1.taker_fills[1].quantity == 200);
+    REQUIRE(book.best_ask() == 9050.0);
+    REQUIRE(book.best_ask_qty() == 200); // 400 - 200 left
+
+    // 2. cancel-fill latency race: place passive buy at 9000, arrived at t=2500
+    OrderRequest passive_buy{11, "BBCA", Side::Buy, OrderType::Limit, TimeInForce::Day, 9000.0, 400, 0, 0, 2000};
+    gw.send_order(passive_buy);
+    gw.advance_to(2500, book, matcher);
+    REQUIRE(matcher.get_order(11) != nullptr);
+
+    // strategy sends cancel at t=3000 (arrives at t=3500), but trade prints at t=3200!
+    gw.send_cancel(11, /* submit_time_ns = */ 3000);
+    gw.advance_to(3200, book, matcher); // cancel still in flight at t=3200
+    auto race_fills = matcher.on_market_trade("BBCA", 9000.0, 400, 3200);
+    REQUIRE(race_fills.size() == 1); // filled before cancel arrived!
+    REQUIRE(race_fills[0].order_id == 11);
+
+    // cancel arrives at t=3500 (no-op because order already filled at t=3200)
+    gw.advance_to(3500, book, matcher);
+    REQUIRE(matcher.active_orders().empty());
 }
