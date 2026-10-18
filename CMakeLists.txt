@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(QuantEngine VERSION 0.1.0 LANGUAGES CXX)
+project(curb VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,11 +7,18 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+option(CURB_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra -Wpedantic -Wno-unused-parameter)
+    if(CURB_SANITIZE)
+        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address,undefined)
+    endif()
 endif()
 
-include_directories(include)
+add_library(curb INTERFACE)
+target_include_directories(curb INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 include(CTest)
 enable_testing()
@@ -33,7 +40,7 @@ add_executable(curb_test
     tests/test_feeds.cpp
 )
 
-target_link_libraries(curb_test PRIVATE Catch2::Catch2WithMain)
+target_link_libraries(curb_test PRIVATE curb Catch2::Catch2WithMain)
 
 include(Catch)
 catch_discover_tests(curb_test)

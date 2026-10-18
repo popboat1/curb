@@ -76,3 +76,19 @@ TEST_CASE("InstrumentSpec & ITickRule: Universal multi-asset support", "[fraksi]
     REQUIRE(spot_btc.notional(60000.0, scaled_qty) == Catch::Approx(1500.0));
     REQUIRE(cent_tick.is_valid(0.1 + 0.2)); // 0.30 valid even with float noise
 }
+
+TEST_CASE("SymbolRegistry: O(1) intern and lookup", "[symbol_registry]") {
+    SymbolRegistry reg;
+    REQUIRE(reg.size() == 0);
+
+    uint32_t bbca_id = reg.intern("BBCA");
+    uint32_t btc_id  = reg.intern("BTC.c.0");
+    REQUIRE(bbca_id == 1);
+    REQUIRE(btc_id == 2);
+    REQUIRE(reg.intern("BBCA") == 1); // idempotent
+    REQUIRE(reg.find_id("BTC.c.0") == 2);
+    REQUIRE(reg.find_id("UNKNOWN") == 0);
+    REQUIRE(reg.symbol_of(1) == "BBCA");
+    REQUIRE(reg.symbol_of(99) == "");
+    REQUIRE(reg.size() == 2);
+}
