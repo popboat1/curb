@@ -274,6 +274,8 @@ public:
         return total;
     }
 
+    double realized_balance() const noexcept { return initial_cash_ + total_realized_pnl() - total_fees(); }
+
     double total_equity() const noexcept {
         double eq = cash_;
         for (const auto& [sym, pos] : positions_) {

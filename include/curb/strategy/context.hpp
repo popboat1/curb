@@ -124,6 +124,7 @@ public:
     const Portfolio& portfolio() const noexcept { return portfolio_; }
     double cash() const noexcept { return portfolio_.cash(); }
     double available_cash() const noexcept { return portfolio_.available_cash(); }
+    double realized_balance() const noexcept { return portfolio_.realized_balance(); }
     double total_equity() const noexcept { return portfolio_.total_equity(); }
     Position get_position(const std::string& symbol) const { return portfolio_.get_position(symbol); }
     const std::vector<Fill>& fill_history() const noexcept { return fill_history_; }

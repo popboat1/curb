@@ -184,7 +184,7 @@ public:
             if (ev.event_type == EventType::Bar || ev.event_type == EventType::Trade) {
                 res.timestamps.push_back(ev.timestamp_ns);
                 res.equity_curve.push_back(ctx_.total_equity());
-                res.balance_curve.push_back(ctx_.cash());
+                res.balance_curve.push_back(ctx_.realized_balance());
             }
         }
 
@@ -250,7 +250,7 @@ public:
 
                 res.timestamps.push_back(ev.timestamp_ns);
                 res.equity_curve.push_back(ctx_.total_equity());
-                res.balance_curve.push_back(ctx_.cash());
+                res.balance_curve.push_back(ctx_.realized_balance());
             }
         }
 
