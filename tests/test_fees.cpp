@@ -2,6 +2,7 @@
 #include <catch2/catch_approx.hpp>
 #include "curb/core/types.hpp"
 #include "curb/fee/fee_model.hpp"
+#include "curb/core/position.hpp"
 
 using namespace curb;
 
@@ -44,4 +45,39 @@ TEST_CASE("Fees: CustomFeeModel lambda dispatch", "[fee]") {
 
     REQUIRE(maker_taker_model.calculate_fee(maker_fill) == Catch::Approx(-20.0));
     REQUIRE(maker_taker_model.calculate_fee(taker_fill) == Catch::Approx(100.0));
+}
+
+TEST_CASE("Portfolio: Cash reservation, PnL, and Fractional Kelly", "[core][portfolio]") {
+    curb::Portfolio portfolio(100'000'000.0); // Rp 100M initial cash
+    portfolio.register_instrument(curb::InstrumentSpec::idx_equity("BBCA", 9000.0, 10800.0, 7200.0));
+    curb::IdxEquityFeeModel fee_model;
+
+    // 1. Reserve cash for a working buy order: 10 lots (1,000 shares) @ 9,000 = Rp 9,000,000
+    curb::OrderRequest buy_req{1, "BBCA", curb::Side::Buy, curb::OrderType::Limit,
+                               curb::TimeInForce::Day, 9000.0, 1000};
+    REQUIRE(portfolio.reserve_for_order(buy_req));
+    REQUIRE(portfolio.available_cash() == Catch::Approx(91'000'000.0));
+
+    // Oversized second buy order exceeding available cash is rejected
+    curb::OrderRequest huge_buy{2, "BBCA", curb::Side::Buy, curb::OrderType::Limit,
+                                curb::TimeInForce::Day, 9000.0, 15000};
+    REQUIRE_FALSE(portfolio.reserve_for_order(huge_buy));
+
+    // 2. Fill the buy order
+    curb::Fill buy_fill{curb::Side::Buy, 9000.0, 1000, true, 1, "BBCA", 1000};
+    portfolio.on_fill(buy_fill, &fee_model);
+    REQUIRE(portfolio.locked_cash() == Catch::Approx(0.0));
+
+    auto pos = portfolio.get_position("BBCA");
+    REQUIRE(pos.quantity == 1000);
+    REQUIRE(pos.avg_entry_price == Catch::Approx(9000.0));
+
+    // 3. Mark to market at 9,500 -> unrealized PnL = (9500 - 9000) * 1000 = Rp 500,000
+    portfolio.mark_to_market("BBCA", 9500.0);
+    REQUIRE(portfolio.total_unrealized_pnl() == Catch::Approx(500'000.0));
+
+    // 4. Fractional Kelly sizing check (p=0.60, b=2.0 -> full kelly=0.40, 0.25x kelly=0.10)
+    // 10% of ~100.48M equity is ~10.04M -> at Rp 9,500/share = ~1,057 shares -> 1,000 shares (10 lots)
+    curb::Quantity kelly_qty = portfolio.fractional_kelly_qty("BBCA", 9500.0, 0.60, 2.0, 0.25, 0.20);
+    REQUIRE(kelly_qty == 1000);
 }
