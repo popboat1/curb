@@ -42,6 +42,7 @@ add_executable(curb_test
     tests/test_strategy.cpp
     tests/test_metrics.cpp
     tests/test_monte_carlo.cpp
+    tests/test_engine.cpp
 )
 
 target_link_libraries(curb_test PRIVATE curb Catch2::Catch2WithMain)
