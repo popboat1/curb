@@ -2,7 +2,7 @@ import time
 from pathlib import Path
 import numpy as np
 import polars as pl
-import curb_py as curb
+import curb
 
 DATA_DIR = Path('/home/popboat/cuda/backtester/data')
 
@@ -140,8 +140,12 @@ def run_cme_btc_benchmark():
     print(
         f'CME 2-Day Strategy Test ({len(all_trade_events):,} trades in {dt_ms:.1f} ms): '
         f'Fills={len(maker_strat.fills)} | Round-Trip Trades={strat_res.metrics.total_trades} | '
-        f'Net Profit=USD {strat_res.metrics.total_net_profit:,.2f} | Sharpe={strat_res.metrics.sharpe_ratio:.2f}\n'
-    )
+        f'Net Profit=USD {strat_res.metrics.total_net_profit:,.2f} | Sharpe={strat_res.metrics.sharpe_ratio:.2f}\n')
+    mc_btc = strat_res.run_monte_carlo(num_paths=1000, ruin_threshold=0.15, seed=42)
+    btc_plot = Path('/home/popboat/cuda/backtester/plots/cme_btc_tearsheet.png')
+    btc_plot.parent.mkdir(exist_ok=True)
+    curb.plot_tearsheet(strat_res, mc_result=mc_btc, save_path=btc_plot, title='CME BTC.c.0 2-Day Strategy Tearsheet')
+    print(f'Saved CME Tearsheet Plot: {btc_plot}\n')
 
 
 class IdxPassiveQueueStrategy(curb.IStrategy):
@@ -320,6 +324,12 @@ def run_idx_mbo_validation():
     print(f'  Strategy Fills        : {len(strat.fills):,} ({res.metrics.total_trades:,} round-trip trades, Win Rate: {res.metrics.win_rate*100:.1f}%)')
     print(f'  MT5 Metrics           : Net Profit = Rp {res.metrics.total_net_profit:,.0f} | Sharpe = {res.metrics.sharpe_ratio:.2f} | Max DD = {res.metrics.equity_dd_max_pct*100:.2f}%')
     print(f'  Monte Carlo (1000x)   : Sim Time = {mc_ms:.2f} ms | DD p50 = {mc_res.drawdown_p50*100:.2f}% | DD p95 = {mc_res.drawdown_p95*100:.2f}% | Ruin Prob = {mc_res.ruin_probability:.4f}')
+
+    plots_dir = Path('/home/popboat/cuda/backtester/plots')
+    plots_dir.mkdir(exist_ok=True)
+    tearsheet_path = plots_dir / 'idx_dewa_multiday_tearsheet.png'
+    curb.plot_tearsheet(res, mc_result=mc_res, save_path=tearsheet_path, title='IDX DEWA 46-Day Continuous Replay Tearsheet')
+    print(f'  Saved Tearsheet Plot  : {tearsheet_path}')
 
 
 if __name__ == '__main__':
