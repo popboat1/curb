@@ -85,6 +85,9 @@ private:
     }
 
 public:
+    StrategyContext(const StrategyContext&) = delete;
+    StrategyContext& operator=(const StrategyContext&) = delete;
+
     explicit StrategyContext(double initial_cash = 100'000'000.0,
                              int64_t gateway_latency_ns = 0)
         : portfolio_(initial_cash),

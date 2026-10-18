@@ -23,34 +23,36 @@ using namespace nb::literals;
 using namespace curb;
 
 // trampoline allowing python classes to inherit from curb.IStrategy
+#define CURB_OVERRIDE_CTX(func) \
+    nanobind::detail::ticket nb_ticket(nb_trampoline, #func, false); \
+    if (nb_ticket.key.is_valid()) { \
+        nb_trampoline.base().attr(nb_ticket.key)(nb::cast(&ctx, nb::rv_policy::reference)); \
+    } else { \
+        IStrategy::func(ctx); \
+    }
+
+#define CURB_OVERRIDE_EVENT_CTX(func, ev) \
+    nanobind::detail::ticket nb_ticket(nb_trampoline, #func, false); \
+    if (nb_ticket.key.is_valid()) { \
+        nb_trampoline.base().attr(nb_ticket.key)( \
+            nb::cast(&ev, nb::rv_policy::reference), \
+            nb::cast(&ctx, nb::rv_policy::reference)); \
+    } else { \
+        IStrategy::func(ev, ctx); \
+    }
+
 class PyStrategy : public IStrategy {
 public:
     NB_TRAMPOLINE(IStrategy, 8);
 
-    void on_init(StrategyContext& ctx) override {
-        NB_OVERRIDE(on_init, ctx);
-    }
-    void on_bar(const MarketEvent& bar, StrategyContext& ctx) override {
-        NB_OVERRIDE(on_bar, bar, ctx);
-    }
-    void on_quote(const MarketEvent& quote, StrategyContext& ctx) override {
-        NB_OVERRIDE(on_quote, quote, ctx);
-    }
-    void on_trade(const MarketEvent& trade, StrategyContext& ctx) override {
-        NB_OVERRIDE(on_trade, trade, ctx);
-    }
-    void on_mbo(const MarketEvent& mbo, StrategyContext& ctx) override {
-        NB_OVERRIDE(on_mbo, mbo, ctx);
-    }
-    void on_fill(const Fill& fill, StrategyContext& ctx) override {
-        NB_OVERRIDE(on_fill, fill, ctx);
-    }
-    void on_inference_ready(const InferenceResult& result, StrategyContext& ctx) override {
-        NB_OVERRIDE(on_inference_ready, result, ctx);
-    }
-    void on_finish(StrategyContext& ctx) override {
-        NB_OVERRIDE(on_finish, ctx);
-    }
+    void on_init(StrategyContext& ctx) override { CURB_OVERRIDE_CTX(on_init) }
+    void on_bar(const MarketEvent& bar, StrategyContext& ctx) override { CURB_OVERRIDE_EVENT_CTX(on_bar, bar) }
+    void on_quote(const MarketEvent& quote, StrategyContext& ctx) override { CURB_OVERRIDE_EVENT_CTX(on_quote, quote) }
+    void on_trade(const MarketEvent& trade, StrategyContext& ctx) override { CURB_OVERRIDE_EVENT_CTX(on_trade, trade) }
+    void on_mbo(const MarketEvent& mbo, StrategyContext& ctx) override { CURB_OVERRIDE_EVENT_CTX(on_mbo, mbo) }
+    void on_fill(const Fill& fill, StrategyContext& ctx) override { CURB_OVERRIDE_EVENT_CTX(on_fill, fill) }
+    void on_inference_ready(const InferenceResult& result, StrategyContext& ctx) override { CURB_OVERRIDE_EVENT_CTX(on_inference_ready, result) }
+    void on_finish(StrategyContext& ctx) override { CURB_OVERRIDE_CTX(on_finish) }
 };
 
 NB_MODULE(curb_py, m) {
