@@ -70,6 +70,7 @@ private:
     std::unordered_map<OrderId, CashReservation> order_cash_locks_;
     std::unordered_map<OrderId, ShareReservation> order_share_locks_;
 
+public:
     InstrumentSpec get_spec(const std::string& symbol) const {
         auto it = specs_.find(symbol);
         if (it != specs_.end()) return it->second;

@@ -1,4 +1,5 @@
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
 #include <nanobind/trampoline.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
@@ -73,6 +74,7 @@ NB_MODULE(curb_py, m) {
 
     nb::enum_<RejectReason>(m, "RejectReason")
         .value("None", RejectReason::None)
+        .value("Ok", RejectReason::None)
         .value("InvalidPriceOrQty", RejectReason::InvalidPriceOrQty)
         .value("PriceOutOfLimits", RejectReason::PriceOutOfLimits)
         .value("InvalidTick", RejectReason::InvalidTick)
@@ -228,7 +230,15 @@ NB_MODULE(curb_py, m) {
         .def_ro("drawdown_p95", &MonteCarloResult::drawdown_p95)
         .def_ro("drawdown_p99", &MonteCarloResult::drawdown_p99);
 
+    nb::class_<OrderBook>(m, "OrderBook")
+        .def("best_bid", &OrderBook::best_bid)
+        .def("best_ask", &OrderBook::best_ask)
+        .def("mid_price", &OrderBook::mid_price)
+        .def("spread", &OrderBook::spread)
+        .def("volume_at_price", &OrderBook::volume_at_price);
+
     nb::class_<StrategyContext>(m, "StrategyContext")
+        .def("book", &StrategyContext::book, nb::rv_policy::reference)
         .def("now_ns", &StrategyContext::now_ns)
         .def("cash", &StrategyContext::cash)
         .def("available_cash", &StrategyContext::available_cash)
@@ -266,12 +276,39 @@ NB_MODULE(curb_py, m) {
         .def("run_monte_carlo", &BacktestResult::run_monte_carlo,
              "num_paths"_a = 10000, "ruin_threshold"_a = 0.15, "seed"_a = 42);
 
+    nb::class_<DataSanitizer>(m, "DataSanitizer")
+        .def(nb::init<>())
+        .def("dropped_count", &DataSanitizer::dropped_count)
+        .def("reset", &DataSanitizer::reset);
+
     nb::class_<BacktestEngine>(m, "BacktestEngine")
         .def(nb::init<double, int64_t>(),
              "initial_cash"_a = 100'000'000.0, "gateway_latency_ns"_a = 0)
         .def("set_fee_model", &BacktestEngine::set_fee_model, nb::keep_alive<1, 2>())
         .def("set_tick_rule", &BacktestEngine::set_tick_rule, nb::keep_alive<1, 2>())
+        .def("set_sanitizer", &BacktestEngine::set_sanitizer, nb::keep_alive<1, 2>())
         .def("register_instrument", &BacktestEngine::register_instrument)
+        .def("context", static_cast<StrategyContext& (BacktestEngine::*)()>(&BacktestEngine::context), nb::rv_policy::reference)
+        .def("run_mbo_columns", [](BacktestEngine& self,
+                                       const std::string& symbol,
+                                       nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> ts,
+                                       nb::ndarray<const uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> actions,
+                                       nb::ndarray<const uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> sides,
+                                       nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> prices,
+                                       nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> sizes,
+                                       nb::ndarray<const uint64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> order_ids,
+                                       IStrategy& strat) {
+            size_t n = ts.shape(0);
+            return self.run_mbo_columns(
+                symbol,
+                std::span<const int64_t>(ts.data(), n),
+                std::span<const uint8_t>(actions.data(), n),
+                std::span<const uint8_t>(sides.data(), n),
+                std::span<const double>(prices.data(), n),
+                std::span<const int64_t>(sizes.data(), n),
+                std::span<const uint64_t>(order_ids.data(), n),
+                strat);
+        })
         .def("run", [](BacktestEngine& self, const std::vector<MarketEvent>& events, IStrategy& strat) {
             return self.run(events, strat);
         });

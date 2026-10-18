@@ -7,12 +7,12 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include "curb/analytics/metrics.hpp"
-#include "curb/analytics/monte_carlo.hpp"
-#include "curb/feed/data_sanitizer.hpp"
-#include "curb/feed/market_feed.hpp"
-#include "curb/strategy/context.hpp"
-#include "curb/strategy/strategy.hpp"
+#include <curb/analytics/metrics.hpp>
+#include <curb/analytics/monte_carlo.hpp>
+#include <curb/feed/data_sanitizer.hpp>
+#include <curb/feed/market_feed.hpp>
+#include <curb/strategy/context.hpp>
+#include <curb/strategy/strategy.hpp>
 
 namespace curb {
 
@@ -41,6 +41,7 @@ private:
         Side side{Side::Buy};
         Price entry_price{0.0};
         Quantity open_qty{0};
+        double open_entry_fee{0.0};
         Timestamp entry_time_ns{0};
         double max_favorable_pnl{0.0};
         double max_adverse_pnl{0.0};
@@ -51,18 +52,87 @@ private:
     double periods_per_year_{252.0};
     double risk_free_rate_{0.0};
 
-    static void update_excursion(OpenExcursionTracker& tr, Price mark_px, double multiplier) noexcept {
+    static void update_excursion(OpenExcursionTracker& tr,
+                                 Price mark_px,
+                                 const InstrumentSpec& spec) noexcept {
         if (tr.open_qty <= 0 || mark_px <= 0.0) return;
         double raw_diff = (tr.side == Side::Buy)
                               ? (mark_px - tr.entry_price)
                               : (tr.entry_price - mark_px);
-        double open_pnl = raw_diff * static_cast<double>(tr.open_qty) * multiplier;
+        double open_pnl = raw_diff * spec.from_qty(tr.open_qty) * spec.multiplier;
         if (open_pnl > tr.max_favorable_pnl) tr.max_favorable_pnl = open_pnl;
         if (open_pnl < tr.max_adverse_pnl) tr.max_adverse_pnl = open_pnl;
     }
 
+    void record_new_fills(size_t& processed_fills,
+                          std::unordered_map<std::string, OpenExcursionTracker>& open_trackers,
+                          BacktestResult& res) {
+        const auto& all_fills = ctx_.fill_history();
+        const IFeeModel* fee_model = ctx_.fee_model();
+        while (processed_fills < all_fills.size()) {
+            const Fill& f = all_fills[processed_fills++];
+            res.fills.push_back(f);
+
+            InstrumentSpec spec = ctx_.portfolio().get_spec(f.symbol);
+            double fill_fee = fee_model ? fee_model->calculate_fee(f) : 0.0;
+            auto& tr = open_trackers[f.symbol];
+
+            if (tr.open_qty == 0) {
+                tr.side = f.side;
+                tr.entry_price = f.price;
+                tr.open_qty = f.quantity;
+                tr.open_entry_fee = fill_fee;
+                tr.entry_time_ns = f.timestamp_ns;
+                tr.max_favorable_pnl = 0.0;
+                tr.max_adverse_pnl = 0.0;
+            } else if (tr.side == f.side) {
+                double old_q = static_cast<double>(tr.open_qty);
+                double add_q = static_cast<double>(f.quantity);
+                tr.entry_price = (tr.entry_price * old_q + f.price * add_q) / (old_q + add_q);
+                tr.open_qty += f.quantity;
+                tr.open_entry_fee += fill_fee;
+            } else {
+                Quantity closed = std::min<Quantity>(tr.open_qty, f.quantity);
+                update_excursion(tr, f.price, spec);
+                double gross_pnl = ((tr.side == Side::Buy)
+                                        ? (f.price - tr.entry_price)
+                                        : (tr.entry_price - f.price)) *
+                                   spec.from_qty(closed) * spec.multiplier;
+                double entry_fee_share = (tr.open_qty > 0)
+                    ? tr.open_entry_fee * (static_cast<double>(closed) / static_cast<double>(tr.open_qty))
+                    : 0.0;
+                double exit_fee_share = (f.quantity > 0)
+                    ? fill_fee * (static_cast<double>(closed) / static_cast<double>(f.quantity))
+                    : 0.0;
+                double net_pnl = gross_pnl;
+                double hold_sec = (f.timestamp_ns > tr.entry_time_ns)
+                                      ? (static_cast<double>(f.timestamp_ns - tr.entry_time_ns) / 1e9)
+                                      : 0.0;
+
+                res.trades.push_back(TradeRecord{
+                    f.symbol,
+                    tr.side,
+                    tr.entry_price,
+                    f.price,
+                    spec.from_qty(closed),
+                    net_pnl,
+                    tr.max_favorable_pnl,
+                    tr.max_adverse_pnl,
+                    hold_sec,
+                    ExitReason::Signal
+                });
+
+                tr.open_qty -= closed;
+                tr.open_entry_fee = std::max(0.0, tr.open_entry_fee - entry_fee_share);
+                if (tr.open_qty == 0) {
+                    open_trackers.erase(f.symbol);
+                }
+            }
+        }
+    }
+
 public:
-    explicit BacktestEngine(double initial_cash = 100'000'000.0,
+    explicit BacktestEngine(double initial_cash = 100000000.0,
                             int64_t gateway_latency_ns = 0)
         : ctx_(initial_cash, gateway_latency_ns) {}
 
@@ -90,7 +160,9 @@ public:
         std::unordered_map<std::string, OpenExcursionTracker> open_trackers;
 
         for (const auto& ev : events) {
-            if (sanitizer_ && (!sanitizer_->is_valid_board(ev.market_board) || (ev.event_type == EventType::Trade && !sanitizer_->is_valid_trade(ev.timestamp_ns, ev.price, ev.quantity, ev.prev_close, ev.limits())))) {
+            if (sanitizer_ && (!sanitizer_->is_valid_board(ev.market_board) ||
+                               (ev.event_type == EventType::Trade &&
+                                !sanitizer_->is_valid_trade(ev.timestamp_ns, ev.price, ev.quantity, ev.prev_close, ev.limits())))) {
                 ++res.events_dropped;
                 continue;
             }
@@ -102,58 +174,11 @@ public:
             Price mark_px = (ev.event_type == EventType::Bar && ev.close > 0.0) ? ev.close : ev.price;
             auto tr_it = open_trackers.find(ev.symbol);
             if (tr_it != open_trackers.end() && mark_px > 0.0) {
-                update_excursion(tr_it->second, mark_px, 1.0);
+                update_excursion(tr_it->second, mark_px, ctx_.portfolio().get_spec(ev.symbol));
             }
 
             // inspect any newly generated fills to build round-trip trade records
-            const auto& all_fills = ctx_.fill_history();
-            while (processed_fills < all_fills.size()) {
-                const Fill& f = all_fills[processed_fills++];
-                res.fills.push_back(f);
-
-                auto& tr = open_trackers[f.symbol];
-                if (tr.open_qty == 0) {
-                    tr.side = f.side;
-                    tr.entry_price = f.price;
-                    tr.open_qty = f.quantity;
-                    tr.entry_time_ns = f.timestamp_ns;
-                    tr.max_favorable_pnl = 0.0;
-                    tr.max_adverse_pnl = 0.0;
-                } else if (tr.side == f.side) {
-                    double old_q = static_cast<double>(tr.open_qty);
-                    double add_q = static_cast<double>(f.quantity);
-                    tr.entry_price = (tr.entry_price * old_q + f.price * add_q) / (old_q + add_q);
-                    tr.open_qty += f.quantity;
-                } else {
-                    Quantity closed = std::min<Quantity>(tr.open_qty, f.quantity);
-                    update_excursion(tr, f.price, 1.0);
-                    double gross_pnl = ((tr.side == Side::Buy)
-                                            ? (f.price - tr.entry_price)
-                                            : (tr.entry_price - f.price)) *
-                                       static_cast<double>(closed);
-                    double hold_sec = (f.timestamp_ns > tr.entry_time_ns)
-                                          ? (static_cast<double>(f.timestamp_ns - tr.entry_time_ns) / 1e9)
-                                          : 0.0;
-
-                    res.trades.push_back(TradeRecord{
-                        f.symbol,
-                        tr.side,
-                        tr.entry_price,
-                        f.price,
-                        static_cast<double>(closed),
-                        gross_pnl,
-                        tr.max_favorable_pnl,
-                        tr.max_adverse_pnl,
-                        hold_sec,
-                        ExitReason::Signal
-                    });
-
-                    tr.open_qty -= closed;
-                    if (tr.open_qty == 0) {
-                        open_trackers.erase(f.symbol);
-                    }
-                }
-            }
+            record_new_fills(processed_fills, open_trackers, res);
 
             // record equity and balance snapshot on bars and trades
             if (ev.event_type == EventType::Bar || ev.event_type == EventType::Trade) {
@@ -173,6 +198,66 @@ public:
             risk_free_rate_,
             res.balance_curve);
 
+        return res;
+    }
+
+    // executes a zero-copy columnar mbo backtest directly from contiguous arrays
+    BacktestResult run_mbo_columns(const std::string& symbol,
+                                   std::span<const int64_t> timestamps_ns,
+                                   std::span<const uint8_t> action_chars,
+                                   std::span<const uint8_t> side_chars,
+                                   std::span<const double> prices,
+                                   std::span<const int64_t> sizes,
+                                   std::span<const uint64_t> order_ids,
+                                   IStrategy& strategy) {
+        BacktestResult res{};
+        size_t n = timestamps_ns.size();
+        if (n == 0 || action_chars.size() < n || side_chars.size() < n ||
+            prices.size() < n || sizes.size() < n || order_ids.size() < n) {
+            return res;
+        }
+
+        double initial_cash = ctx_.portfolio().initial_cash();
+        MboActionMapping mapper;
+        strategy.on_init(ctx_);
+
+        size_t processed_fills = 0;
+        std::unordered_map<std::string, OpenExcursionTracker> open_trackers;
+
+        MarketEvent ev{};
+        ev.symbol = symbol;
+        ev.event_type = EventType::Mbo;
+
+        for (size_t i = 0; i < n; ++i) {
+            ev.timestamp_ns = timestamps_ns[i];
+            ev.mbo_action = mapper.decode(static_cast<char>(action_chars[i]));
+            uint8_t sc = side_chars[i];
+            ev.side = (sc == 66 || sc == 98 || sc == 1) ? Side::Buy : Side::Sell;
+            ev.price = prices[i];
+            ev.quantity = static_cast<Quantity>(sizes[i]);
+            ev.order_id = order_ids[i];
+
+            ctx_.step_event(ev, strategy);
+            ++res.events_processed;
+
+            if (ev.mbo_action == MboAction::Trade && ev.price > 0.0 && std::isfinite(ev.price)) {
+                auto tr_it = open_trackers.find(symbol);
+                if (tr_it != open_trackers.end()) {
+                    update_excursion(tr_it->second, ev.price, ctx_.portfolio().get_spec(symbol));
+                }
+
+                record_new_fills(processed_fills, open_trackers, res);
+
+                res.timestamps.push_back(ev.timestamp_ns);
+                res.equity_curve.push_back(ctx_.total_equity());
+                res.balance_curve.push_back(ctx_.cash());
+            }
+        }
+
+        strategy.on_finish(ctx_);
+        res.metrics = calculate_performance_metrics(
+            res.equity_curve, res.trades, initial_cash,
+            periods_per_year_, risk_free_rate_, res.balance_curve);
         return res;
     }
 

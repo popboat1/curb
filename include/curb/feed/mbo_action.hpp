@@ -35,6 +35,9 @@ public:
         string_map_["ORDER_STATUS_OPEN"] = MboAction::Add;
         string_map_["ORDER_STATUS_NEW"] = MboAction::Add;
         string_map_["ORDER_STATUS_AMENDED"] = MboAction::Modify;
+        string_map_["ORDER_STATUS_AMEND"] = MboAction::Modify;
+        string_map_["ORDER_STATUS_FULL_MATCH"] = MboAction::Execute;
+        string_map_["ORDER_STATUS_PARTIAL_MATCH"] = MboAction::Execute;
         string_map_["ORDER_STATUS_WITHDRAWN"] = MboAction::Cancel;
         string_map_["ORDER_STATUS_MATCHED"] = MboAction::Execute;
         string_map_["ORDER_STATUS_PARTIAL_MATCHED"] = MboAction::Execute;

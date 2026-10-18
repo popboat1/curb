@@ -33,7 +33,7 @@ public:
 
     // validates market board (idx: "RG" regular, "NG" negotiated, "TN" tunai)
     bool is_valid_board(std::string_view board) {
-        if (config_.filter_non_regular_board && board != "RG" && !board.empty()) {
+        if (config_.filter_non_regular_board && board != "RG" && board != "BOARD_TYPE_REGULAR" && !board.empty()) {
             ++dropped_count_;
             return false;
         }

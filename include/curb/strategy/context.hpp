@@ -95,6 +95,7 @@ public:
 
     // configuration setters
     void set_fee_model(const IFeeModel* fee_model) noexcept { fee_model_ = fee_model; }
+    const IFeeModel* fee_model() const noexcept { return fee_model_; }
     void set_tick_rule(const ITickRule* tick_rule) noexcept { tick_rule_ = tick_rule; }
     void set_order_rate_limiter(RateLimiter* limiter) noexcept { order_rate_limiter_ = limiter; }
     void set_allow_short(bool allow) noexcept { allow_short_ = allow; }
@@ -262,21 +263,35 @@ public:
                 break;
             }
             case EventType::Mbo: {
-                if (ev.mbo_action == MboAction::Add) {
-                    state.book.add_order(ev.order_id, ev.side, ev.price, ev.quantity);
+                if (ev.mbo_action == MboAction::Reset) {
+                    state.book.clear();
+                } else if (ev.mbo_action == MboAction::Add) {
+                    if (ev.price > 0.0 && std::isfinite(ev.price) && ev.quantity > 0) {
+                        state.book.add_order(ev.order_id, ev.side, ev.price, ev.quantity);
+                    }
                 } else if (ev.mbo_action == MboAction::Modify) {
-                    state.book.modify_order(ev.order_id, ev.price, ev.quantity);
+                    if (ev.price > 0.0 && std::isfinite(ev.price)) {
+                        state.book.modify_order(ev.order_id, ev.price, ev.quantity);
+                    }
                 } else if (ev.mbo_action == MboAction::Cancel) {
-                    state.book.cancel_order(ev.order_id);
+                    state.book.cancel_order(ev.order_id, ev.quantity);
+                } else if (ev.mbo_action == MboAction::Trade) {
+                    if (ev.price > 0.0 && std::isfinite(ev.price) && ev.quantity > 0) {
+                        auto fills = state.matcher.on_market_trade(ev.symbol, ev.price, ev.quantity, ev.timestamp_ns);
+                        for (auto& f : fills) {
+                            process_fill(f, strategy);
+                        }
+                        portfolio_.mark_to_market(ev.symbol, ev.price);
+                    }
                 } else if (ev.mbo_action == MboAction::Execute) {
-                    state.book.cancel_order(ev.order_id);
-                    auto fills = state.matcher.on_market_trade(ev.symbol, ev.price, ev.quantity, ev.timestamp_ns);
-                    for (auto& f : fills) {
-                        process_fill(f, strategy);
+                    if (ev.price > 0.0 && std::isfinite(ev.price)) {
+                        portfolio_.mark_to_market(ev.symbol, ev.price);
                     }
                 }
-                state.matcher.on_level_update(
-                    ev.symbol, ev.side, ev.price, state.book.volume_at_price(ev.side, ev.price));
+                if (ev.price > 0.0 && std::isfinite(ev.price) && state.book.mode() != BookMode::Unset) {
+                    state.matcher.on_level_update(
+                        ev.symbol, ev.side, ev.price, state.book.volume_at_price(ev.side, ev.price));
+                }
                 strategy.on_mbo(ev, *this);
                 break;
             }
