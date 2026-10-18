@@ -35,11 +35,23 @@ struct SimulatedOrder {
     }
 };
 
+enum class SweepPolicy : uint8_t {
+    Optimistic = 0,         // trade-through fills entire order remainder
+    CappedByTradeVolume = 1 // trade-through fills are capped by remaining print volume
+};
+
 class FifoQueueMatcher {
 private:
     std::vector<SimulatedOrder> active_orders_;
+    SweepPolicy sweep_policy_{SweepPolicy::Optimistic};
 
 public:
+    explicit FifoQueueMatcher(SweepPolicy policy = SweepPolicy::Optimistic) noexcept
+        : sweep_policy_(policy) {}
+    
+    void set_sweep_policy(SweepPolicy policy) noexcept { sweep_policy_ = policy; }
+    SweepPolicy sweep_policy() const noexcept { return sweep_policy_; }
+
     // validates lot, tick, and statutory limits and places order with typed RejectReason
     RejectReason submit_order(const OrderRequest& req,
                               const OrderBook* book = nullptr,
@@ -168,8 +180,6 @@ public:
                     ord.queue_ahead = explicit_queue_ahead.value();
                 } else if (book != nullptr) {
                     ord.queue_ahead = book->volume_at_price(ord.side, new_price);
-                } else {
-                    ord.queue_ahead = 0;
                 }
 
                 // losing priority moves this order behind earlier own orders
@@ -199,14 +209,20 @@ public:
             if (ord.is_complete() || ord.symbol != symbol) continue;
 
             if (ord.side == Side::Buy) {
-                // trade printed strictly below our bid: level was completely swept
+                // trade printed strictly below our bid: level was swept
                 if (trade_key < ord_key) {
-                    ord.queue_ahead = 0;
                     Quantity fill_qty = ord.remaining_quantity();
-                    ord.filled_quantity += fill_qty;
-                    ord.status = OrderStatus::Filled;
-
-                    fills.push_back(Fill{ord.side, ord.price, fill_qty, true, ord.order_id, ord.symbol, timestamp_ns});
+                    if (sweep_policy_ == SweepPolicy::CappedByTradeVolume) {
+                        Quantity avail = std::max<Quantity>(0, trade_volume - buy_filled_at_px);
+                        fill_qty = std::min(fill_qty, avail);
+                    }
+                    if (fill_qty > 0) {
+                        ord.queue_ahead = 0;
+                        ord.filled_quantity += fill_qty;
+                        buy_filled_at_px += fill_qty;
+                        ord.status = (ord.remaining_quantity() == 0) ? OrderStatus::Filled : OrderStatus::PartiallyFilled;
+                        fills.push_back(Fill{ord.side, ord.price, fill_qty, true, ord.order_id, ord.symbol, timestamp_ns});
+                    }
                 }
                 // trade printed exactly at our bid
                 else if (trade_key == ord_key) {
@@ -234,12 +250,18 @@ public:
             } else { // sell order
                 // trade printed strictly above our ask: ask level was swept
                 if (trade_key > ord_key) {
-                    ord.queue_ahead = 0;
                     Quantity fill_qty = ord.remaining_quantity();
-                    ord.filled_quantity += fill_qty;
-                    ord.status = OrderStatus::Filled;
-
-                    fills.push_back(Fill{ord.side, ord.price, fill_qty, true, ord.order_id, ord.symbol, timestamp_ns});
+                    if (sweep_policy_ == SweepPolicy::CappedByTradeVolume) {
+                        Quantity avail = std::max<Quantity>(0, trade_volume - sell_filled_at_px);
+                        fill_qty = std::min(fill_qty, avail);
+                    }
+                    if (fill_qty > 0) {
+                        ord.queue_ahead = 0;
+                        ord.filled_quantity += fill_qty;
+                        sell_filled_at_px += fill_qty;
+                        ord.status = (ord.remaining_quantity() == 0) ? OrderStatus::Filled : OrderStatus::PartiallyFilled;
+                        fills.push_back(Fill{ord.side, ord.price, fill_qty, true, ord.order_id, ord.symbol, timestamp_ns});
+                    }
                 }
                 // trade printed on our ask
                 else if (trade_key == ord_key) {

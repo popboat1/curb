@@ -274,3 +274,27 @@ TEST_CASE("SimulatedGateway: taker book-walk, crossing limit remainder, and canc
     gw.advance_to(3500, book, matcher);
     REQUIRE(matcher.active_orders().empty());
 }
+
+TEST_CASE("FifoQueue: sell-side depletion, CappedByTradeVolume sweep policy, and conservative amend", "[fifo_queue]") {
+    FifoQueueMatcher m(SweepPolicy::CappedByTradeVolume);
+
+    // place sell order for 1,000 shares at 500.0 with 400 ahead
+    REQUIRE(m.place_order(1, "ASII", Side::Sell, 500.0, 1000, /* queue_ahead = */ 400));
+
+    // size increase without a book pointer preserves queue_ahead (400) instead of resetting to 0
+    REQUIRE(m.amend_order(1, 500.0, 1200, /* book = */ nullptr));
+    REQUIRE(m.get_order(1)->queue_ahead == 400);
+
+    // 1. trade of 500 at 500.0: 400 clears queue, 100 partially fills sell order (1,100 left)
+    auto f1 = m.on_market_trade("ASII", 500.0, 500, 100);
+    REQUIRE(f1.size() == 1);
+    REQUIRE(f1[0].side == Side::Sell);
+    REQUIRE(f1[0].quantity == 100);
+    REQUIRE(m.get_order(1)->remaining_quantity() == 1100);
+
+    // 2. trade-through at 505.0 with only 300 volume: capped at 300 under CappedByTradeVolume (800 left)
+    auto f2 = m.on_market_trade("ASII", 505.0, 300, 200);
+    REQUIRE(f2.size() == 1);
+    REQUIRE(f2[0].quantity == 300);
+    REQUIRE(m.get_order(1)->remaining_quantity() == 800);
+}

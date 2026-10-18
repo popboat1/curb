@@ -40,13 +40,22 @@ public:
         return true;
     }
 
-    // validates order book top-of-book sanity
-    bool is_valid_quote(Price best_bid, Price best_ask) {
+    // validates order book top-of-book sanity and optional monotonic timestamp
+    bool is_valid_quote(Price best_bid, Price best_ask, int64_t timestamp_ns = 0) {
+        if (config_.enforce_monotonic_time && timestamp_ns > 0) {
+            if (timestamp_ns < last_timestamp_ns_) {
+                ++dropped_count_;
+                return false;
+            }
+        }
         if (config_.reject_crossed_books && best_bid > 0.0 && best_ask > 0.0) {
-            if (best_bid >= best_ask) {
+            if (to_key(best_bid) >= to_key(best_ask)) {
                 ++dropped_count_;
                 return false; // crossed or locked book
             }
+        }
+        if (timestamp_ns > 0) {
+            last_timestamp_ns_ = timestamp_ns;
         }
         return true;
     }

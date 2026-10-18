@@ -88,18 +88,37 @@ public:
         return remainder < eps || (tick - remainder) < eps;
     }
 
-    // counts discrete tick steps between two prices
+    // counts discrete tick steps between two prices in O(1) across IDX tiers
     static int64_t ticks_between(double p1, double p2) noexcept {
         if (std::abs(p1 - p2) < 1e-4) return 0;
 
-        double start = std::min(p1, p2);
-        double target = std::max(p1, p2);
+        double lo = std::min(p1, p2);
+        double hi = std::max(p1, p2);
+
+        struct Tier { double floor_px; double ceil_px; double tick; };
+        constexpr Tier tiers[] = {
+            {0.0,    200.0,  1.0},
+            {200.0,  500.0,  2.0},
+            {500.0,  2000.0, 5.0},
+            {2000.0, 5000.0, 10.0},
+        };
+
         int64_t count = 0;
-        while (start < target - 1e-4) {
-            double tick = get_tick_size(start);
-            start += tick;
-            ++count;
+        for (const auto& t : tiers) {
+            if (hi <= t.floor_px) break;
+            if (lo < t.ceil_px) {
+                double seg_lo = std::max(lo, t.floor_px);
+                double seg_hi = std::min(hi, t.ceil_px);
+                if (seg_hi > seg_lo) {
+                    count += static_cast<int64_t>(std::llround((seg_hi - seg_lo) / t.tick));
+                }
+            }
         }
+        if (hi > 5000.0) {
+            double seg_lo = std::max(lo, 5000.0);
+            count += static_cast<int64_t>(std::llround((hi - seg_lo) / 25.0));
+        }
+
         return (p2 >= p1) ? count : -count;
     }
 
