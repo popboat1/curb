@@ -58,7 +58,7 @@ def test_python_strategy_and_monte_carlo():
 
     assert strat.fills == 2, f"Expected 2 fills, got {strat.fills}"
     assert len(res.trades) == 1
-    assert res.trades[0].pnl == 440_000.0  # 1,100 shares * (9400 - 9000)
+    assert abs(res.trades[0].pnl - 398_996.40) < 1e-2  # 440,000 gross minus buy & sell IDX fees
     assert res.metrics.total_trades == 1
     assert res.metrics.win_rate == 1.0
 

@@ -104,7 +104,7 @@ private:
                 double exit_fee_share = (f.quantity > 0)
                     ? fill_fee * (static_cast<double>(closed) / static_cast<double>(f.quantity))
                     : 0.0;
-                double net_pnl = gross_pnl;
+                double net_pnl = gross_pnl - entry_fee_share - exit_fee_share;
                 double hold_sec = (f.timestamp_ns > tr.entry_time_ns)
                                       ? (static_cast<double>(f.timestamp_ns - tr.entry_time_ns) / 1e9)
                                       : 0.0;
@@ -162,7 +162,7 @@ public:
         for (const auto& ev : events) {
             if (sanitizer_ && (!sanitizer_->is_valid_board(ev.market_board) ||
                                (ev.event_type == EventType::Trade &&
-                                !sanitizer_->is_valid_trade(ev.timestamp_ns, ev.price, ev.quantity, ev.prev_close, ev.limits())))) {
+                                !sanitizer_->is_valid_trade(ev.timestamp_ns, ev.price, ev.quantity, ev.prev_close, ev.limits(), ctx_.tick_rule())))) {
                 ++res.events_dropped;
                 continue;
             }

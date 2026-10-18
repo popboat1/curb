@@ -97,6 +97,7 @@ public:
     void set_fee_model(const IFeeModel* fee_model) noexcept { fee_model_ = fee_model; }
     const IFeeModel* fee_model() const noexcept { return fee_model_; }
     void set_tick_rule(const ITickRule* tick_rule) noexcept { tick_rule_ = tick_rule; }
+    const ITickRule* tick_rule() const noexcept { return tick_rule_; }
     void set_order_rate_limiter(RateLimiter* limiter) noexcept { order_rate_limiter_ = limiter; }
     void set_allow_short(bool allow) noexcept { allow_short_ = allow; }
     void set_gateway_latency_ns(int64_t latency_ns) noexcept { gateway_.set_latency_ns(latency_ns); }

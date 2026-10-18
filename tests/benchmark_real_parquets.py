@@ -153,6 +153,8 @@ class IdxPassiveQueueStrategy(curb.IStrategy):
         super().__init__()
         self.sym = symbol
         self.stage = 0
+        self.active_oid = 0
+        self.wait_trades = 0
         self.entry_px = 0.0
         self.fills = []
 
@@ -162,22 +164,39 @@ class IdxPassiveQueueStrategy(curb.IStrategy):
     def on_trade(self, trade: curb.MarketEvent, ctx: curb.StrategyContext):
         pos = ctx.get_position(self.sym)
         if self.stage == 0 and pos.is_flat() and trade.price > 50.0:
-            # Place passive buy limit at current trade price for 10 lots (1,000 shares)
-            oid, reason = ctx.buy_limit(self.sym, trade.price, 1000)
+            # Place passive buy limit for 100 lots (10,000 shares)
+            oid, reason = ctx.buy_limit(self.sym, trade.price, 10000)
             if reason == curb.RejectReason.Ok:
+                self.active_oid = oid
+                self.wait_trades = 0
                 self.stage = 1
-        elif self.stage == 2 and not pos.is_flat() and trade.price != self.entry_px:
-            # Exit when price moves at least 1 tick
-            oid, reason = ctx.sell_limit(self.sym, trade.price, pos.quantity)
-            if reason == curb.RejectReason.Ok:
-                self.stage = 3
+        elif self.stage == 1:
+            self.wait_trades += 1
+            if self.wait_trades > 50:
+                ctx.cancel_order(self.sym, self.active_oid)
+                self.stage = 2 if not pos.is_flat() else 0
+        elif self.stage == 2 and not pos.is_flat():
+            # Exit on +3% take profit or -1.5% stop loss
+            if trade.price >= self.entry_px * 1.03 or trade.price <= self.entry_px * 0.985:
+                oid, reason = ctx.sell_limit(self.sym, trade.price, pos.quantity)
+                if reason == curb.RejectReason.Ok:
+                    self.active_oid = oid
+                    self.wait_trades = 0
+                    self.stage = 3
+        elif self.stage == 3:
+            self.wait_trades += 1
+            if self.wait_trades > 50:
+                ctx.cancel_order(self.sym, self.active_oid)
+                self.stage = 0 if pos.is_flat() else 2
 
     def on_fill(self, fill: curb.Fill, ctx: curb.StrategyContext):
         self.fills.append((fill.side, fill.price, fill.quantity, fill.is_maker))
+        pos = ctx.get_position(self.sym)
         if fill.side == curb.Side.Buy:
-            self.entry_px = fill.price
-            self.stage = 2
-        else:
+            self.entry_px = pos.avg_entry_price
+            if pos.quantity >= 10000:
+                self.stage = 2
+        elif fill.side == curb.Side.Sell and pos.is_flat():
             self.stage = 0
 
 
@@ -260,7 +279,7 @@ def run_idx_mbo_validation():
         res = engine.run(events, strat)
         dt_ms = (time.perf_counter() - t0) * 1000.0
 
-        assert res.events_dropped == non_rg_count, f'Expected {non_rg_count} non-RG dropped, got {res.events_dropped}'
+        assert res.events_dropped >= non_rg_count, f'Expected {non_rg_count} non-RG dropped, got {res.events_dropped}'
         print(
             f'  [{sym:<4}] OQ Orders: {len(oq):>6,} | RT Trades: {len(rt):>6,} (Dropped Non-RG: {res.events_dropped:>2}) | '
             f'Sim: {dt_ms:>5.2f} ms | Fills: {len(strat.fills):>3} | Round-Trips: {res.metrics.total_trades:>2} | '

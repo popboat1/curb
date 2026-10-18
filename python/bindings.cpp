@@ -74,7 +74,6 @@ NB_MODULE(curb_py, m) {
 
     nb::enum_<RejectReason>(m, "RejectReason")
         .value("None", RejectReason::None)
-        .value("Ok", RejectReason::None)
         .value("InvalidPriceOrQty", RejectReason::InvalidPriceOrQty)
         .value("PriceOutOfLimits", RejectReason::PriceOutOfLimits)
         .value("InvalidTick", RejectReason::InvalidTick)
@@ -83,6 +82,7 @@ NB_MODULE(curb_py, m) {
         .value("UnknownOrder", RejectReason::UnknownOrder)
         .value("SessionClosed", RejectReason::SessionClosed)
         .value("InsufficientCash", RejectReason::InsufficientCash);
+    m.attr("RejectReason").attr("Ok") = m.attr("RejectReason").attr("None");
 
     nb::enum_<EventType>(m, "EventType")
         .value("Bar", EventType::Bar)

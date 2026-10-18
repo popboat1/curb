@@ -13,12 +13,15 @@ struct SanitizeConfig {
     bool enforce_statutory_bounds{true}; // drops prices outside daily ARA/ARB
     bool drop_zero_volume_trades{true};  // drops phantom 0-volume trades
     bool enforce_monotonic_time{true};   // drops packets going backward in time
+    double max_tick_jump_pct{0.025};     // drops intraday single-print off-market jumps > 2.5%
+    double max_overnight_gap_pct{0.15};  // drops overnight opening spikes > 15%
 };
 
 class DataSanitizer {
 private:
     SanitizeConfig config_;
     int64_t last_timestamp_ns_{0};
+    Price last_valid_price_{0.0};
     uint64_t dropped_count_{0};
 
 public:
@@ -28,6 +31,7 @@ public:
 
     void reset() noexcept {
         last_timestamp_ns_ = 0;
+        last_valid_price_ = 0.0;
         dropped_count_ = 0;
     }
 
@@ -63,7 +67,8 @@ public:
     // validates trade execution prints
     bool is_valid_trade(int64_t timestamp_ns, Price price, Quantity quantity, 
                         Price prev_close = 0.0,
-                        const InstrumentLimits& limits = {}) {
+                        const InstrumentLimits& limits = {},
+                        const ITickRule* tick_rule = nullptr) {
         if (config_.enforce_monotonic_time && timestamp_ns < last_timestamp_ns_) {
             ++dropped_count_;
             return false;
@@ -93,6 +98,21 @@ public:
             }
         }
 
+        if (tick_rule && price > 0.0 && !tick_rule->is_valid(price)) {
+            ++dropped_count_;
+            return false;
+        }
+        if (config_.max_tick_jump_pct > 0.0 && last_valid_price_ > 0.0 && price > 0.0) {
+            bool is_overnight = (timestamp_ns - last_timestamp_ns_) > 3600LL * 1000000000LL;
+            double max_jump = is_overnight ? config_.max_overnight_gap_pct : config_.max_tick_jump_pct;
+            if (std::abs(price - last_valid_price_) / last_valid_price_ > max_jump) {
+                ++dropped_count_;
+                return false;
+            }
+        }
+        if (price > 0.0) {
+            last_valid_price_ = price;
+        }
         last_timestamp_ns_ = timestamp_ns;
         return true;
     }
