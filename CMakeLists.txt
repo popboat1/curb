@@ -10,7 +10,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(CURB_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    add_compile_options(-Wall -Wextra -Wpedantic -Wno-unused-parameter)
+    add_compile_options(-Wall -Wextra -Wno-unused-parameter)
     if(CURB_SANITIZE)
         add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
         add_link_options(-fsanitize=address,undefined)
@@ -49,3 +49,18 @@ target_link_libraries(curb_test PRIVATE curb Catch2::Catch2WithMain)
 
 include(Catch)
 catch_discover_tests(curb_test)
+
+option(CURB_BUILD_PYTHON "Build Python nanobind extension module" ON)
+
+if(CURB_BUILD_PYTHON)
+    find_package(Python 3.8 COMPONENTS Interpreter Development.Module REQUIRED)
+    FetchContent_Declare(
+        nanobind
+        GIT_REPOSITORY https://github.com/wjakob/nanobind.git
+        GIT_TAG        v2.4.0
+    )
+    FetchContent_MakeAvailable(nanobind)
+
+    nanobind_add_module(curb_py python/bindings.cpp)
+    target_link_libraries(curb_py PRIVATE curb)
+endif()
