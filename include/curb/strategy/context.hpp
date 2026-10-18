@@ -294,6 +294,9 @@ public:
                     state.matcher.on_level_update(
                         ev.symbol, ev.side, ev.price, state.book.volume_at_price(ev.side, ev.price));
                 }
+                if (ev.mbo_action == MboAction::Trade && ev.price > 0.0 && std::isfinite(ev.price) && ev.quantity > 0) {
+                    strategy.on_trade(ev, *this);
+                }
                 strategy.on_mbo(ev, *this);
                 break;
             }
