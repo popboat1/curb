@@ -39,6 +39,7 @@ add_executable(curb_test
     tests/test_fifo_queue.cpp
     tests/test_feeds.cpp
     tests/test_async_inference.cpp
+    tests/test_strategy.cpp
 )
 
 target_link_libraries(curb_test PRIVATE curb Catch2::Catch2WithMain)
