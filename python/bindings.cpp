@@ -259,6 +259,7 @@ NB_MODULE(curb_py, m) {
         .def("flush_orders", &StrategyContext::flush_orders)
         .def("get_position", &StrategyContext::get_position)
         .def("register_instrument", &StrategyContext::register_instrument)
+        .def("set_allow_short", &StrategyContext::set_allow_short, "allow"_a = true)
         .def("buy_limit", &StrategyContext::buy_limit,
              "symbol"_a, "price"_a, "qty"_a, "tif"_a = TimeInForce::Day)
         .def("sell_limit", &StrategyContext::sell_limit,
