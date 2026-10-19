@@ -141,6 +141,7 @@ public:
 
     void set_fee_model(const IFeeModel* fee_model) noexcept { ctx_.set_fee_model(fee_model); }
     void set_tick_rule(const ITickRule* tick_rule) noexcept { ctx_.set_tick_rule(tick_rule); }
+    void set_sweep_policy(SweepPolicy policy) noexcept { ctx_.set_sweep_policy(policy); }
     void set_sanitizer(DataSanitizer* sanitizer) noexcept { sanitizer_ = sanitizer; }
     void set_periods_per_year(double ppy) noexcept { periods_per_year_ = ppy; }
     void set_risk_free_rate(double rfr) noexcept { risk_free_rate_ = rfr; }

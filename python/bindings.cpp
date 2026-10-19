@@ -72,6 +72,10 @@ NB_MODULE(curb_py, m) {
         .value("IOC", TimeInForce::IOC)
         .value("Day", TimeInForce::Day);
 
+    nb::enum_<SweepPolicy>(m, "SweepPolicy")
+        .value("Optimistic", SweepPolicy::Optimistic)
+        .value("CappedByTradeVolume", SweepPolicy::CappedByTradeVolume);
+
     nb::enum_<RejectReason>(m, "RejectReason")
         .value("None", RejectReason::None)
         .value("InvalidPriceOrQty", RejectReason::InvalidPriceOrQty)
@@ -120,7 +124,10 @@ NB_MODULE(curb_py, m) {
     nb::class_<IdxFraksi, ITickRule>(m, "IdxFraksi")
         .def(nb::init<>())
         .def("tick_size", &IdxFraksi::tick_size)
-        .def("is_valid", &IdxFraksi::is_valid);
+        .def("is_valid", &IdxFraksi::is_valid)
+        .def("round_down", [](const IdxFraksi& f, double p) { return f.snap(p, RoundMode::Floor); })
+        .def("round_nearest", [](const IdxFraksi& f, double p) { return f.snap(p, RoundMode::Nearest); })
+        .def("round_up", [](const IdxFraksi& f, double p) { return f.snap(p, RoundMode::Ceil); });
 
     nb::class_<FixedTickRule, ITickRule>(m, "FixedTickRule")
         .def(nb::init<Price>(), "tick"_a = 0.01)
@@ -183,6 +190,7 @@ NB_MODULE(curb_py, m) {
         .def_ro("entry_price", &TradeRecord::entry_price)
         .def_ro("exit_price", &TradeRecord::exit_price)
         .def_ro("size", &TradeRecord::size)
+        .def_ro("quantity", &TradeRecord::size)
         .def_ro("pnl", &TradeRecord::pnl)
         .def_ro("mfe", &TradeRecord::mfe)
         .def_ro("mae", &TradeRecord::mae)
@@ -231,6 +239,9 @@ NB_MODULE(curb_py, m) {
         .def_ro("drawdown_p99", &MonteCarloResult::drawdown_p99);
 
     nb::class_<OrderBook>(m, "OrderBook")
+        .def(nb::init<>())
+        .def("clear", &OrderBook::clear)
+        .def("update_level", &OrderBook::update_level)
         .def("best_bid", &OrderBook::best_bid)
         .def("best_ask", &OrderBook::best_ask)
         .def("mid_price", &OrderBook::mid_price)
@@ -242,7 +253,10 @@ NB_MODULE(curb_py, m) {
         .def("now_ns", &StrategyContext::now_ns)
         .def("cash", &StrategyContext::cash)
         .def("available_cash", &StrategyContext::available_cash)
+        .def("realized_balance", &StrategyContext::realized_balance)
         .def("total_equity", &StrategyContext::total_equity)
+        .def("mark_to_market", &StrategyContext::mark_to_market)
+        .def("flush_orders", &StrategyContext::flush_orders)
         .def("get_position", &StrategyContext::get_position)
         .def("register_instrument", &StrategyContext::register_instrument)
         .def("buy_limit", &StrategyContext::buy_limit,
@@ -286,6 +300,7 @@ NB_MODULE(curb_py, m) {
              "initial_cash"_a = 100'000'000.0, "gateway_latency_ns"_a = 0)
         .def("set_fee_model", &BacktestEngine::set_fee_model, nb::keep_alive<1, 2>())
         .def("set_tick_rule", &BacktestEngine::set_tick_rule, nb::keep_alive<1, 2>())
+        .def("set_sweep_policy", &BacktestEngine::set_sweep_policy)
         .def("set_sanitizer", &BacktestEngine::set_sanitizer, nb::keep_alive<1, 2>())
         .def("register_instrument", &BacktestEngine::register_instrument)
         .def("context", static_cast<StrategyContext& (BacktestEngine::*)()>(&BacktestEngine::context), nb::rv_policy::reference)

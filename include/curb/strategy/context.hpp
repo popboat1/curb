@@ -27,17 +27,22 @@ class StrategyContext {
 private:
     struct SymbolSimState {
         OrderBook book;
-        FifoQueueMatcher matcher{};
+        FifoQueueMatcher matcher;
+        SimulatedGateway gateway;
         InstrumentSpec spec{};
         bool has_spec{false};
 
-        explicit SymbolSimState(const std::string& sym = "") : book(sym) {}
+        explicit SymbolSimState(const std::string& sym = "",
+                                int64_t latency_ns = 0,
+                                SweepPolicy sweep_policy = SweepPolicy::Optimistic)
+            : book(sym), matcher(sweep_policy), gateway(latency_ns) {}
     };
 
     Timestamp now_ns_{0};
     OrderId next_order_id_{1};
     Portfolio portfolio_;
-    SimulatedGateway gateway_;
+    int64_t gateway_latency_ns_{0};
+    SweepPolicy sweep_policy_{SweepPolicy::Optimistic};
     PointInTimeStore pit_store_;
     AsyncInferencePipeline inference_pipeline_;
     const IFeeModel* fee_model_{nullptr};
@@ -50,7 +55,7 @@ private:
     SymbolSimState& ensure_symbol(const std::string& symbol) {
         auto it = symbols_.find(symbol);
         if (it == symbols_.end()) {
-            it = symbols_.emplace(symbol, SymbolSimState(symbol)).first;
+            it = symbols_.emplace(symbol, SymbolSimState(symbol, gateway_latency_ns_, sweep_policy_)).first;
         }
         return it->second;
     }
@@ -72,7 +77,7 @@ private:
         // 2. advance simulated gateway for each symbol book
         for (auto& [sym, state] : symbols_) {
             const InstrumentSpec* spec_ptr = state.has_spec ? &state.spec : nullptr;
-            auto step_res = gateway_.advance_to(up_to_ns, state.book, state.matcher, spec_ptr, tick_rule_);
+            auto step_res = state.gateway.advance_to(up_to_ns, state.book, state.matcher, spec_ptr, tick_rule_);
             for (const auto& rej : step_res.rejections) {
                 portfolio_.release_order_reservation(rej.first);
                 strategy.on_reject(rej.first, rej.second, *this);
@@ -91,7 +96,7 @@ public:
     explicit StrategyContext(double initial_cash = 100'000'000.0,
                              int64_t gateway_latency_ns = 0)
         : portfolio_(initial_cash),
-          gateway_(gateway_latency_ns) {}
+          gateway_latency_ns_(gateway_latency_ns) {}
 
     // configuration setters
     void set_fee_model(const IFeeModel* fee_model) noexcept { fee_model_ = fee_model; }
@@ -100,7 +105,8 @@ public:
     const ITickRule* tick_rule() const noexcept { return tick_rule_; }
     void set_order_rate_limiter(RateLimiter* limiter) noexcept { order_rate_limiter_ = limiter; }
     void set_allow_short(bool allow) noexcept { allow_short_ = allow; }
-    void set_gateway_latency_ns(int64_t latency_ns) noexcept { gateway_.set_latency_ns(latency_ns); }
+    void set_gateway_latency_ns(int64_t latency_ns) noexcept { gateway_latency_ns_ = latency_ns; for (auto& [s, st] : symbols_) st.gateway.set_latency_ns(latency_ns); }
+    void set_sweep_policy(SweepPolicy policy) noexcept { sweep_policy_ = policy; for (auto& [s, st] : symbols_) st.matcher.set_sweep_policy(policy); }
 
     void configure_async_inference(const IMlModel* model,
                                    int64_t latency_ns,
@@ -127,6 +133,8 @@ public:
     double available_cash() const noexcept { return portfolio_.available_cash(); }
     double realized_balance() const noexcept { return portfolio_.realized_balance(); }
     double total_equity() const noexcept { return portfolio_.total_equity(); }
+    void mark_to_market(const std::string& symbol, Price price) { portfolio_.mark_to_market(symbol, price); }
+    void flush_orders(IStrategy& strategy) { flush_gateway_and_inference(now_ns_, strategy); }
     Position get_position(const std::string& symbol) const { return portfolio_.get_position(symbol); }
     const std::vector<Fill>& fill_history() const noexcept { return fill_history_; }
 
@@ -185,7 +193,7 @@ public:
             return {req.order_id, RejectReason::InsufficientCash};
         }
 
-        gateway_.send_order(req);
+        ensure_symbol(req.symbol).gateway.send_order(req);
         return {req.order_id, RejectReason::None};
     }
 
@@ -208,7 +216,7 @@ public:
     bool cancel_order(const std::string& symbol, OrderId order_id) {
         ensure_symbol(symbol);
         portfolio_.release_order_reservation(order_id);
-        gateway_.send_cancel(order_id, now_ns_);
+        ensure_symbol(symbol).gateway.send_cancel(order_id, now_ns_);
         return true;
     }
 
