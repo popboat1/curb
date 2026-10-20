@@ -163,6 +163,7 @@ struct OrderRequest {
     std::optional<Quantity> explicit_queue_ahead{};
     uint32_t queue_number{0};
     int64_t timestamp_ns{0};
+    uint16_t symbol_id{0};
 };
 
 // bidirectional registry mapping ticker strings to dense 1-based integer symbol_ids for o(1) hot-path lookup

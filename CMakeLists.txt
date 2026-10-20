@@ -62,6 +62,10 @@ add_executable(test_symbol_registry tests/test_symbol_registry.cpp)
 target_link_libraries(test_symbol_registry PRIVATE curb Catch2::Catch2WithMain)
 catch_discover_tests(test_symbol_registry)
 
+add_executable(test_fast_fifo_queue_matcher tests/test_fast_fifo_queue_matcher.cpp)
+target_link_libraries(test_fast_fifo_queue_matcher PRIVATE curb Catch2::Catch2WithMain)
+catch_discover_tests(test_fast_fifo_queue_matcher)
+
 option(CURB_BUILD_PYTHON "Build Python nanobind extension module" ON)
 
 if(CURB_BUILD_PYTHON)
