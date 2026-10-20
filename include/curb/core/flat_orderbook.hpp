@@ -142,6 +142,27 @@ public:
     [[nodiscard]] int32_t best_bid_tick() const noexcept { return best_bid_tick_; }
     [[nodiscard]] int32_t best_ask_tick() const noexcept { return best_ask_tick_; }
 
+    [[nodiscard]] int32_t spread_ticks() const noexcept {
+        if (best_bid_tick_ != -1 && best_ask_tick_ != -1) {
+            return best_ask_tick_ - best_bid_tick_;
+        }
+        return -1;
+    }
+
+    [[nodiscard]] double mid_tick() const noexcept {
+        if (best_bid_tick_ != -1 && best_ask_tick_ != -1) {
+            return (best_bid_tick_ + best_ask_tick_) * 0.5;
+        }
+        return -1.0;
+    }
+
+    void clear() noexcept {
+        std::fill(bid_levels_.begin(), bid_levels_.end(), FlatLevel{});
+        std::fill(ask_levels_.begin(), ask_levels_.end(), FlatLevel{});
+        best_bid_tick_ = -1;
+        best_ask_tick_ = -1;
+    }
+
     [[nodiscard]] uint32_t best_bid_volume() const noexcept {
         return (best_bid_tick_ != -1) ? volume_at_tick(CompactSide::Buy, best_bid_tick_) : 0;
     }

@@ -10,13 +10,21 @@
 #include "curb/core/fraksi.hpp"
 #include "curb/core/orderbook.hpp"
 #include "curb/core/position.hpp"
+#include "curb/core/compact_event.hpp"
+#include "curb/core/flat_orderbook.hpp"
+#include "curb/core/symbol_registry.hpp"
 #include "curb/fee/fee_model.hpp"
 #include "curb/feed/data_sanitizer.hpp"
 #include "curb/feed/market_feed.hpp"
+#include "curb/feed/binary_mmap_feed.hpp"
+#include "curb/sim/fast_fifo_queue.hpp"
+#include "curb/sim/stochastic_gateway.hpp"
 #include "curb/analytics/metrics.hpp"
 #include "curb/analytics/monte_carlo.hpp"
+#include "curb/analytics/wfo.hpp"
 #include "curb/strategy/strategy.hpp"
 #include "curb/strategy/context.hpp"
+#include "curb/strategy/parameterized_strategy.hpp"
 #include "curb/engine.hpp"
 
 namespace nb = nanobind;
@@ -328,4 +336,191 @@ NB_MODULE(curb_py, m) {
         .def("run", [](BacktestEngine& self, const std::vector<MarketEvent>& events, IStrategy& strat) {
             return self.run(events, strat);
         });
+
+    nb::class_<OrderRequest>(m, "OrderRequest")
+        .def(nb::init<>())
+        .def_rw("order_id", &OrderRequest::order_id)
+        .def_rw("symbol", &OrderRequest::symbol)
+        .def_rw("side", &OrderRequest::side)
+        .def_rw("order_type", &OrderRequest::order_type)
+        .def_rw("tif", &OrderRequest::tif)
+        .def_rw("price", &OrderRequest::price)
+        .def_rw("quantity", &OrderRequest::quantity)
+        .def_rw("explicit_queue_ahead", &OrderRequest::explicit_queue_ahead)
+        .def_rw("queue_number", &OrderRequest::queue_number)
+        .def_rw("timestamp_ns", &OrderRequest::timestamp_ns)
+        .def_rw("symbol_id", &OrderRequest::symbol_id);
+
+    nb::enum_<CompactAction>(m, "CompactAction")
+        .value("Add", CompactAction::Add)
+        .value("Modify", CompactAction::Modify)
+        .value("Cancel", CompactAction::Cancel)
+        .value("Trade", CompactAction::Trade);
+
+    nb::enum_<CompactSide>(m, "CompactSide")
+        .value("Buy", CompactSide::Buy)
+        .value("Sell", CompactSide::Sell);
+
+    nb::enum_<CompactBoard>(m, "CompactBoard")
+        .value("Regular", CompactBoard::Regular)
+        .value("Negotiated", CompactBoard::Negotiated)
+        .value("Cash", CompactBoard::Cash);
+
+    nb::class_<CompactMarketEvent>(m, "CompactMarketEvent")
+        .def(nb::init<>())
+        .def_rw("timestamp_ns", &CompactMarketEvent::timestamp_ns)
+        .def_rw("order_id", &CompactMarketEvent::order_id)
+        .def_rw("price_ticks", &CompactMarketEvent::price_ticks)
+        .def_rw("quantity", &CompactMarketEvent::quantity)
+        .def_rw("symbol_id", &CompactMarketEvent::symbol_id)
+        .def_rw("action", &CompactMarketEvent::action)
+        .def_rw("side", &CompactMarketEvent::side)
+        .def_rw("board", &CompactMarketEvent::board)
+        .def_rw("flags", &CompactMarketEvent::flags);
+
+    nb::class_<FlatOrderBook>(m, "FlatOrderBook")
+        .def(nb::init<>())
+        .def("init_bounds", &FlatOrderBook::init_bounds, "min_tick"_a, "max_tick"_a)
+        .def("set_level", &FlatOrderBook::set_level, "side"_a, "price_tick"_a, "qty"_a, "order_count"_a = 0)
+        .def("apply_delta", &FlatOrderBook::apply_delta, "side"_a, "price_tick"_a, "delta_qty"_a, "delta_orders"_a = 0)
+        .def("clear_level", &FlatOrderBook::clear_level, "side"_a, "price_tick"_a)
+        .def("best_bid_tick", &FlatOrderBook::best_bid_tick)
+        .def("best_ask_tick", &FlatOrderBook::best_ask_tick)
+        .def("best_bid_volume", &FlatOrderBook::best_bid_volume)
+        .def("best_ask_volume", &FlatOrderBook::best_ask_volume)
+        .def("volume_at_tick", &FlatOrderBook::volume_at_tick, "side"_a, "price_tick"_a)
+        .def("orders_at_tick", &FlatOrderBook::orders_at_tick, "side"_a, "price_tick"_a)
+        .def("order_count_at_tick", &FlatOrderBook::orders_at_tick, "side"_a, "price_tick"_a)
+        .def("mid_tick", &FlatOrderBook::mid_tick)
+        .def("spread_ticks", &FlatOrderBook::spread_ticks)
+        .def("clear", &FlatOrderBook::clear);
+
+    nb::class_<SymbolRegistry>(m, "SymbolRegistry")
+        .def(nb::init<>())
+        .def("intern", &SymbolRegistry::intern, "symbol"_a)
+        .def("lookup", [](const SymbolRegistry& self, uint16_t id) -> std::string {
+            return std::string(self.lookup(id));
+        }, "id"_a)
+        .def("size", &SymbolRegistry::size)
+        .def("clear", &SymbolRegistry::clear);
+
+    nb::class_<FastFifoQueueMatcher>(m, "FastFifoQueueMatcher")
+        .def(nb::init<SweepPolicy>(), "sweep_policy"_a = SweepPolicy::Optimistic)
+        .def("submit_order", &FastFifoQueueMatcher::submit_order, "req"_a)
+        .def("on_market_trade", &FastFifoQueueMatcher::on_market_trade,
+             "symbol_id"_a, "trade_tick"_a, "trade_volume"_a, "timestamp_ns"_a)
+        .def("on_level_cancel", [](FastFifoQueueMatcher& self, uint16_t symbol_id, Side side, Price price, Quantity canceled_qty, Quantity level_depth, double vpin) {
+            self.on_level_cancel(symbol_id, side, price, canceled_qty, level_depth, vpin);
+        }, "symbol_id"_a, "side"_a, "price"_a, "canceled_qty"_a, "level_depth"_a, "vpin"_a = 0.0)
+        .def("cancel_order", &FastFifoQueueMatcher::cancel_order, "order_id"_a)
+        .def("set_sweep_policy", &FastFifoQueueMatcher::set_sweep_policy, "policy"_a);
+
+    nb::enum_<GatewayMode>(m, "GatewayMode")
+        .value("ZeroLatency", GatewayMode::ZeroLatency)
+        .value("RealisticStochastic", GatewayMode::RealisticStochastic);
+
+    nb::class_<StochasticGateway>(m, "StochasticGateway")
+        .def(nb::init<GatewayMode, uint64_t>(), "mode"_a = GatewayMode::ZeroLatency, "seed"_a = 42)
+        .def("sample_wire_latency_ns", &StochasticGateway::sample_wire_latency_ns, "queue_ahead"_a = 0)
+        .def("sample_matching_jitter_ns", &StochasticGateway::sample_matching_jitter_ns)
+        .def("total_latency_ns", &StochasticGateway::total_latency_ns, "queue_ahead"_a = 0)
+        .def("mode", &StochasticGateway::mode)
+        .def("set_mode", &StochasticGateway::set_mode, "mode"_a);
+
+    nb::class_<BinaryMmapFeed>(m, "BinaryMmapFeed")
+        .def(nb::init<const std::string&>(), "path"_a)
+        .def("total_events", &BinaryMmapFeed::total_events)
+        .def("has_next", &BinaryMmapFeed::has_next)
+        .def("current_index", &BinaryMmapFeed::current_index)
+        .def("next", &BinaryMmapFeed::next, nb::rv_policy::reference)
+        .def("peek", &BinaryMmapFeed::peek, nb::rv_policy::reference)
+        .def("seek_to", &BinaryMmapFeed::seek_to, "index"_a)
+        .def("reset", &BinaryMmapFeed::reset);
+
+    nb::enum_<ExecutionAction>(m, "ExecutionAction")
+        .value("Hold", ExecutionAction::Hold)
+        .value("PassiveLimit", ExecutionAction::PassiveLimit)
+        .value("AggressiveSweep", ExecutionAction::AggressiveSweep);
+
+    nb::class_<ParameterizedStrategyConfig>(m, "ParameterizedStrategyConfig")
+        .def(nb::init<>())
+        .def_rw("shark_score_entry_long", &ParameterizedStrategyConfig::shark_score_entry_long)
+        .def_rw("shark_score_entry_short", &ParameterizedStrategyConfig::shark_score_entry_short)
+        .def_rw("shark_score_exit_long", &ParameterizedStrategyConfig::shark_score_exit_long)
+        .def_rw("shark_score_exit_short", &ParameterizedStrategyConfig::shark_score_exit_short)
+        .def_rw("min_cushion_ratio", &ParameterizedStrategyConfig::min_cushion_ratio)
+        .def_rw("min_ofi", &ParameterizedStrategyConfig::min_ofi)
+        .def_rw("take_profit_1", &ParameterizedStrategyConfig::take_profit_1)
+        .def_rw("take_profit_2", &ParameterizedStrategyConfig::take_profit_2)
+        .def_rw("stop_loss", &ParameterizedStrategyConfig::stop_loss)
+        .def_rw("breakeven_trigger", &ParameterizedStrategyConfig::breakeven_trigger)
+        .def_rw("breakeven_offset", &ParameterizedStrategyConfig::breakeven_offset)
+        .def_rw("fixed_order_quantity", &ParameterizedStrategyConfig::fixed_order_quantity)
+        .def_rw("max_position_pct", &ParameterizedStrategyConfig::max_position_pct)
+        .def_rw("use_ev_router", &ParameterizedStrategyConfig::use_ev_router)
+        .def_rw("allow_short", &ParameterizedStrategyConfig::allow_short)
+        .def_rw("max_holding_bars", &ParameterizedStrategyConfig::max_holding_bars);
+
+    nb::class_<ParameterizedStrategy, IStrategy>(m, "ParameterizedStrategy")
+        .def(nb::init<ParameterizedStrategyConfig>(), "config"_a = ParameterizedStrategyConfig{})
+        .def("calculate_shark_score", &ParameterizedStrategy::calculate_shark_score,
+             "bid_vol"_a, "ask_vol"_a, "ofi"_a, "broker_momentum"_a)
+        .def("evaluate_ev_routing", &ParameterizedStrategy::evaluate_ev_routing,
+             "side"_a, "best_bid"_a, "best_ask"_a, "fill_prob"_a, "expected_alpha"_a)
+        .def("is_breakeven_active", &ParameterizedStrategy::is_breakeven_active, "symbol"_a)
+        .def("effective_stop_price", &ParameterizedStrategy::effective_stop_price, "symbol"_a)
+        .def("config", &ParameterizedStrategy::config)
+        .def("set_config", &ParameterizedStrategy::set_config, "config"_a);
+
+    m.def("run_parallel_wfo", [](const std::vector<ParameterizedStrategyConfig>& configs,
+                                 const std::vector<std::string>& data_paths,
+                                 double initial_cash,
+                                 size_t num_threads) {
+        nb::gil_scoped_release release;
+
+        std::vector<std::pair<size_t, size_t>> tasks;
+        for (size_t c = 0; c < configs.size(); ++c) {
+            for (size_t d = 0; d < data_paths.size(); ++d) {
+                tasks.emplace_back(c, d);
+            }
+        }
+
+        auto results = parallel_map(
+            std::span<const std::pair<size_t, size_t>>(tasks.data(), tasks.size()),
+            [&](const std::pair<size_t, size_t>& task, size_t) {
+                const auto& cfg = configs[task.first];
+                const auto& path = data_paths[task.second];
+
+                IdxEquityFeeModel fee_model;
+                IdxFraksi tick_rule;
+                BacktestEngine engine(initial_cash, 0);
+                engine.set_fee_model(&fee_model);
+                engine.set_tick_rule(&tick_rule);
+
+                ParameterizedStrategy strat(cfg);
+
+                BinaryMmapFeed feed(path);
+                std::vector<MarketEvent> events;
+                events.reserve(feed.total_events());
+                while (feed.has_next()) {
+                    const auto* ev = feed.next();
+                    if (!ev) break;
+                    MarketEvent me{};
+                    me.timestamp_ns = ev->timestamp_ns;
+                    me.order_id = ev->order_id;
+                    me.price = static_cast<double>(ev->price_ticks);
+                    me.quantity = ev->quantity;
+                    me.side = (ev->side == 0) ? Side::Buy : Side::Sell;
+                    me.event_type = (ev->action == 3) ? EventType::Trade : EventType::Quote;
+                    events.push_back(std::move(me));
+                }
+
+                auto res = engine.run(events, strat);
+                return res.metrics;
+            },
+            num_threads
+        );
+
+        return results;
+    }, "configs"_a, "data_paths"_a, "initial_cash"_a = 100'000'000.0, "num_threads"_a = 0);
 }

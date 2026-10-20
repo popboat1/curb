@@ -39,6 +39,18 @@ public:
         return id_to_symbol_[id];
     }
 
+    // safe noexcept lookup returning empty string view if not found
+    [[nodiscard]] std::string_view symbol_of(uint16_t id) const noexcept {
+        if (id >= id_to_symbol_.size()) return {};
+        return id_to_symbol_[id];
+    }
+
+    // look up existing id without interning (returns 0 if not found)
+    [[nodiscard]] uint16_t find_id(const std::string& symbol) const noexcept {
+        auto it = symbol_to_id_.find(symbol);
+        return (it != symbol_to_id_.end()) ? it->second : 0;
+    }
+
     // number of registered symbols
     [[nodiscard]] size_t size() const noexcept {
         return id_to_symbol_.size();

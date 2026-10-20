@@ -166,39 +166,7 @@ struct OrderRequest {
     uint16_t symbol_id{0};
 };
 
-// bidirectional registry mapping ticker strings to dense 1-based integer symbol_ids for o(1) hot-path lookup
-class SymbolRegistry {
-private:
-    std::vector<std::string> id_to_symbol_{""}; // index 0 reserved for unknown/unset
-    std::unordered_map<std::string, uint32_t> symbol_to_id_;
-
-public:
-    uint32_t intern(const std::string& symbol) {
-        if(symbol.empty()) return 0;
-        auto it = symbol_to_id_.find(symbol);
-        if (it != symbol_to_id_.end()) return it->second;
-
-        uint32_t id = static_cast<uint32_t>(id_to_symbol_.size());
-        id_to_symbol_.push_back(symbol);
-        symbol_to_id_.emplace(symbol, id);
-        return id;
-    }
-
-    uint32_t find_id(const std::string& symbol) const noexcept {
-        auto it = symbol_to_id_.find(symbol);
-        return (it != symbol_to_id_.end()) ? it->second : 0;
-    }
-
-    std::string_view symbol_of(uint32_t id) const noexcept {
-        if (id == 0 || id >= id_to_symbol_.size()) return {};
-        return id_to_symbol_[id];
-    }
-    
-    size_t size() const noexcept {
-        return id_to_symbol_.size() - 1;
-    }
-};
-
 } // namespace curb
+#include "curb/core/symbol_registry.hpp"
 
 

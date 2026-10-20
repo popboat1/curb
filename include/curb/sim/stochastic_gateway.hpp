@@ -59,6 +59,10 @@ public:
         }
         return sample_wire_latency_ns(distance_km) + sample_matching_jitter_ns();
     }
+
+    int64_t total_latency_ns(int32_t distance_km = 0) noexcept {
+        return sample_total_latency_ns(distance_km);
+    }
 };
 
 } // namespace curb
