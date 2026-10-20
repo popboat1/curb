@@ -54,6 +54,10 @@ add_executable(test_compact_event tests/test_compact_event.cpp)
 target_link_libraries(test_compact_event PRIVATE curb Catch2::Catch2WithMain)
 catch_discover_tests(test_compact_event)
 
+add_executable(test_flat_orderbook tests/test_flat_orderbook.cpp)
+target_link_libraries(test_flat_orderbook PRIVATE curb Catch2::Catch2WithMain)
+catch_discover_tests(test_flat_orderbook)
+
 option(CURB_BUILD_PYTHON "Build Python nanobind extension module" ON)
 
 if(CURB_BUILD_PYTHON)
