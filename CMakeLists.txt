@@ -74,6 +74,10 @@ add_executable(test_binary_mmap_feed tests/test_binary_mmap_feed.cpp)
 target_link_libraries(test_binary_mmap_feed PRIVATE curb Catch2::Catch2WithMain)
 catch_discover_tests(test_binary_mmap_feed)
 
+add_executable(test_parameterized_strategy tests/test_parameterized_strategy.cpp)
+target_link_libraries(test_parameterized_strategy PRIVATE curb Catch2::Catch2WithMain)
+catch_discover_tests(test_parameterized_strategy)
+
 option(CURB_BUILD_PYTHON "Build Python nanobind extension module" ON)
 
 if(CURB_BUILD_PYTHON)
