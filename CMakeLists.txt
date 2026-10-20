@@ -58,6 +58,10 @@ add_executable(test_flat_orderbook tests/test_flat_orderbook.cpp)
 target_link_libraries(test_flat_orderbook PRIVATE curb Catch2::Catch2WithMain)
 catch_discover_tests(test_flat_orderbook)
 
+add_executable(test_symbol_registry tests/test_symbol_registry.cpp)
+target_link_libraries(test_symbol_registry PRIVATE curb Catch2::Catch2WithMain)
+catch_discover_tests(test_symbol_registry)
+
 option(CURB_BUILD_PYTHON "Build Python nanobind extension module" ON)
 
 if(CURB_BUILD_PYTHON)
