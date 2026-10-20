@@ -78,6 +78,9 @@ add_executable(test_parameterized_strategy tests/test_parameterized_strategy.cpp
 target_link_libraries(test_parameterized_strategy PRIVATE curb Catch2::Catch2WithMain)
 catch_discover_tests(test_parameterized_strategy)
 
+add_executable(benchmark_curb_tensor tests/benchmark_curb_tensor.cpp)
+target_link_libraries(benchmark_curb_tensor PRIVATE curb)
+
 option(CURB_BUILD_PYTHON "Build Python nanobind extension module" ON)
 
 if(CURB_BUILD_PYTHON)
