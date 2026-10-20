@@ -50,6 +50,10 @@ target_link_libraries(curb_test PRIVATE curb Catch2::Catch2WithMain)
 include(Catch)
 catch_discover_tests(curb_test)
 
+add_executable(test_compact_event tests/test_compact_event.cpp)
+target_link_libraries(test_compact_event PRIVATE curb Catch2::Catch2WithMain)
+catch_discover_tests(test_compact_event)
+
 option(CURB_BUILD_PYTHON "Build Python nanobind extension module" ON)
 
 if(CURB_BUILD_PYTHON)
