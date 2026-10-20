@@ -66,6 +66,10 @@ add_executable(test_fast_fifo_queue_matcher tests/test_fast_fifo_queue_matcher.c
 target_link_libraries(test_fast_fifo_queue_matcher PRIVATE curb Catch2::Catch2WithMain)
 catch_discover_tests(test_fast_fifo_queue_matcher)
 
+add_executable(test_stochastic_gateway tests/test_stochastic_gateway.cpp)
+target_link_libraries(test_stochastic_gateway PRIVATE curb Catch2::Catch2WithMain)
+catch_discover_tests(test_stochastic_gateway)
+
 option(CURB_BUILD_PYTHON "Build Python nanobind extension module" ON)
 
 if(CURB_BUILD_PYTHON)
