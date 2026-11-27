@@ -1,7 +1,14 @@
-build/
+build*/
+dist/
+*.egg-info/
 .vscode/
 data/
-plots/
+plots/*
+!plots/portfolio/
+plots/portfolio/*
+!plots/portfolio/curb_mc_fan.png
+!plots/portfolio/curb_orderflow_book.png
+scripts/
 __pycache__/
 *.py[cod]
 .pytest_cache/

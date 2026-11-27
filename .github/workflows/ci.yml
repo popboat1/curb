@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  sanitize:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: python -m pip install --upgrade pip pytest numpy matplotlib polars
+
+      - name: Configure and build (ASan + UBSan)
+        run: |
+          cmake -S . -B build-san \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCURB_SANITIZE=ON \
+            -DPython_EXECUTABLE="$(which python)"
+          cmake --build build-san -j"$(nproc)"
+
+      - name: Run C++ CTest suite (ASan + UBSan)
+        run: ctest --test-dir build-san --output-on-failure
+
+      - name: Run pytest suite (ASan preloaded)
+        run: |
+          LIBASAN="$(g++ -print-file-name=libasan.so)"
+          LIBSTDCXX="$(g++ -print-file-name=libstdc++.so.6)"
+          LD_PRELOAD="$LIBASAN:$LIBSTDCXX" ASAN_OPTIONS=detect_leaks=0 PYTHONPATH=build-san:python pytest -v
+
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: python -m pip install --upgrade pip pytest numpy matplotlib polars
+
+      - name: Configure and build (Release)
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCURB_SANITIZE=OFF \
+            -DPython_EXECUTABLE="$(which python)"
+          cmake --build build -j"$(nproc)"
+
+      - name: Run C++ CTest suite (Release)
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Run zero-allocation tensor benchmark
+        run: ./build/benchmark_curb_tensor
+
+      - name: Run pytest suite (Release)
+        run: PYTHONPATH=build:python pytest -v

@@ -1,0 +1,29 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.4"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "curb"
+version = "0.2.0"
+description = "C++20 / nanobind high-frequency L3 backtesting engine with IDX microstructure modeling"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "popboat1" }
+]
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+viz = ["matplotlib>=3.7"]
+test = ["pytest>=8.0", "polars>=1.0", "matplotlib>=3.7"]
+
+[tool.scikit-build]
+cmake.version = ">=3.24"
+cmake.args = ["-DCURB_BUILD_TESTS=OFF", "-DCURB_BUILD_PYTHON=ON"]
+wheel.packages = ["python/curb"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]

@@ -1,4 +1,8 @@
-from curb_py import *
+try:
+    from .curb_py import *
+except ImportError:
+    from curb_py import *
+
 from .plotting import (
     plot_drawdown,
     plot_equity,
