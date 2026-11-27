@@ -103,6 +103,39 @@ TEST_CASE("BinaryMmapFeed: zero-copy memory mapping, iteration, seek, and error 
         REQUIRE_THROWS_AS(curb::BinaryMmapFeed((temp_dir / "does_not_exist.dat").string()), std::runtime_error);
     }
 
+    SECTION("directory path throws and headered files + enum parity work") {
+        REQUIRE_THROWS_AS(curb::BinaryMmapFeed(temp_dir.string()), std::runtime_error);
+
+        fs::path hdr_file = temp_dir / "headered.dat";
+        {
+            std::ofstream out(hdr_file, std::ios::binary);
+            curb::CompactFileHeader hdr{};
+            hdr.event_count = 2;
+            out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+            curb::CompactMarketEvent e0{};
+            e0.timestamp_ns = 1000;
+            e0.action = static_cast<uint8_t>(curb::CompactAction::Add);
+            e0.side = static_cast<uint8_t>(curb::CompactSide::Buy);
+            curb::CompactMarketEvent e1{};
+            e1.timestamp_ns = 2000;
+            e1.action = static_cast<uint8_t>(curb::CompactAction::Trade);
+            e1.side = static_cast<uint8_t>(curb::CompactSide::Sell);
+            out.write(reinterpret_cast<const char*>(&e0), sizeof(e0));
+            out.write(reinterpret_cast<const char*>(&e1), sizeof(e1));
+        }
+
+        curb::BinaryMmapFeed hfeed(hdr_file.string());
+        REQUIRE(hfeed.has_header());
+        REQUIRE(hfeed.total_events() == 2);
+        auto r0 = hfeed.at(0);
+        auto r1 = hfeed.at(1);
+        REQUIRE(curb::to_mbo_action(r0.action) == curb::MboAction::Add);
+        REQUIRE(curb::to_side(r0.side) == curb::Side::Buy);
+        REQUIRE(curb::to_mbo_action(r1.action) == curb::MboAction::Trade);
+        REQUIRE(curb::to_side(r1.side) == curb::Side::Sell);
+        fs::remove(hdr_file);
+    }
+
     // cleanup
     fs::remove_all(temp_dir);
 }
