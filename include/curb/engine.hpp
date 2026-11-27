@@ -68,13 +68,12 @@ private:
                           std::unordered_map<std::string, OpenExcursionTracker>& open_trackers,
                           BacktestResult& res) {
         const auto& all_fills = ctx_.fill_history();
-        const IFeeModel* fee_model = ctx_.fee_model();
         while (processed_fills < all_fills.size()) {
             const Fill& f = all_fills[processed_fills++];
             res.fills.push_back(f);
 
             InstrumentSpec spec = ctx_.portfolio().get_spec(f.symbol);
-            double fill_fee = fee_model ? fee_model->calculate_fee(f) : 0.0;
+            double fill_fee = f.fee;
             auto& tr = open_trackers[f.symbol];
 
             if (tr.open_qty == 0) {
@@ -124,7 +123,17 @@ private:
 
                 tr.open_qty -= closed;
                 tr.open_entry_fee = std::max(0.0, tr.open_entry_fee - entry_fee_share);
-                if (tr.open_qty == 0) {
+                Quantity remaining_flip = f.quantity - closed;
+                if (remaining_flip > 0) {
+                    // preserve newly opened opposite leg when a single fill flips side
+                    tr.side = f.side;
+                    tr.entry_price = f.price;
+                    tr.open_qty = remaining_flip;
+                    tr.open_entry_fee = std::max(0.0, fill_fee - exit_fee_share);
+                    tr.entry_time_ns = f.timestamp_ns;
+                    tr.max_favorable_pnl = 0.0;
+                    tr.max_adverse_pnl = 0.0;
+                } else if (tr.open_qty == 0) {
                     open_trackers.erase(f.symbol);
                 }
             }
@@ -163,7 +172,7 @@ public:
         for (const auto& ev : events) {
             if (sanitizer_ && (!sanitizer_->is_valid_board(ev.market_board) ||
                                (ev.event_type == EventType::Trade &&
-                                !sanitizer_->is_valid_trade(ev.timestamp_ns, ev.price, ev.quantity, ev.prev_close, ev.limits(), ctx_.tick_rule())))) {
+                                !sanitizer_->is_valid_trade(ev.timestamp_ns, ev.price, ev.quantity, ev.prev_close, ev.limits(), ctx_.tick_rule(), ev.symbol)))) {
                 ++res.events_dropped;
                 continue;
             }
@@ -197,7 +206,9 @@ public:
             initial_cash,
             periods_per_year_,
             risk_free_rate_,
-            res.balance_curve);
+            res.balance_curve,
+            {},
+            res.timestamps);
 
         return res;
     }
@@ -258,7 +269,7 @@ public:
         strategy.on_finish(ctx_);
         res.metrics = calculate_performance_metrics(
             res.equity_curve, res.trades, initial_cash,
-            periods_per_year_, risk_free_rate_, res.balance_curve);
+            periods_per_year_, risk_free_rate_, res.balance_curve, {}, res.timestamps);
         return res;
     }
 

@@ -60,8 +60,8 @@ private:
         return it->second;
     }
 
-    void process_fill(const Fill& fill, IStrategy& strategy) {
-        portfolio_.on_fill(fill, fee_model_);
+    void process_fill(Fill fill, IStrategy& strategy) {
+        fill.fee = portfolio_.on_fill(fill, fee_model_);
         fill_history_.push_back(fill);
         strategy.on_fill(fill, *this);
     }
@@ -78,6 +78,9 @@ private:
         for (auto& [sym, state] : symbols_) {
             const InstrumentSpec* spec_ptr = state.has_spec ? &state.spec : nullptr;
             auto step_res = state.gateway.advance_to(up_to_ns, state.book, state.matcher, spec_ptr, tick_rule_);
+            for (OrderId canceled_id : step_res.canceled_orders) {
+                portfolio_.release_order_reservation(canceled_id);
+            }
             for (const auto& rej : step_res.rejections) {
                 portfolio_.release_order_reservation(rej.first);
                 strategy.on_reject(rej.first, rej.second, *this);
@@ -215,7 +218,7 @@ public:
 
     bool cancel_order(const std::string& symbol, OrderId order_id) {
         ensure_symbol(symbol);
-        portfolio_.release_order_reservation(order_id);
+        // hold cash/share locks until cancel reaches exchange gateway
         ensure_symbol(symbol).gateway.send_cancel(order_id, now_ns_);
         return true;
     }

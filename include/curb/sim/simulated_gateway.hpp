@@ -32,6 +32,7 @@ struct InFlightCommand {
 struct GatewayStepResult {
     std::vector<Fill> taker_fills;
     std::vector<std::pair<OrderId, RejectReason>> rejections;
+    std::vector<OrderId> canceled_orders;
 };
 
 class SimulatedGateway {
@@ -82,7 +83,9 @@ public:
             in_flight_.pop();
 
             if (cmd.type == GatewayCmdType::CancelOrder) {
-                matcher.cancel_order(cmd.cancel_order_id);
+                if (matcher.cancel_order(cmd.cancel_order_id)) {
+                    out.canceled_orders.push_back(cmd.cancel_order_id);
+                }
                 continue;
             }
 

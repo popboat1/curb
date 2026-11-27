@@ -99,3 +99,30 @@ TEST_CASE("Strategy: Full lifecycle with async ML inference, FIFO fill, and port
     ctx.step_event(t2, strat);
     REQUIRE(ctx.portfolio().total_unrealized_pnl() == Catch::Approx(100'000.0));
 }
+
+TEST_CASE("StrategyContext: cancel_order holds cash lock until gateway arrival", "[strategy]") {
+    IdxEquityFeeModel fee_model;
+    StrategyContext ctx(10'000'000.0, 10'000'000LL); // 10ms gateway latency
+    ctx.set_fee_model(&fee_model);
+    ctx.register_instrument(InstrumentSpec::idx_equity("BBCA", 9000.0, 10800.0, 7200.0));
+
+    IStrategy noop;
+    ctx.set_now_ns(100'000'000LL);
+    auto [oid, reason] = ctx.buy_limit("BBCA", 9000.0, 500);
+    REQUIRE(reason == RejectReason::None);
+    double locked_after_submit = ctx.portfolio().locked_cash();
+    REQUIRE(locked_after_submit > 4'500'000.0);
+
+    // Order arrives at T = 110ms
+    ctx.step_event(MarketEvent(110'000'000LL, "BBCA", EventType::Quote, 8975.0, 100), noop);
+    // Cancel sent at T = 110ms arrives at T = 120ms -> cash MUST stay locked before 120ms
+    REQUIRE(ctx.cancel_order("BBCA", oid));
+    REQUIRE(ctx.portfolio().locked_cash() == Catch::Approx(locked_after_submit));
+
+    ctx.step_event(MarketEvent(115'000'000LL, "BBCA", EventType::Quote, 8975.0, 100), noop);
+    REQUIRE(ctx.portfolio().locked_cash() == Catch::Approx(locked_after_submit));
+
+    // At T = 120ms cancel reaches gateway and releases reservation
+    ctx.step_event(MarketEvent(120'000'000LL, "BBCA", EventType::Quote, 8975.0, 100), noop);
+    REQUIRE(ctx.portfolio().locked_cash() == Catch::Approx(0.0));
+}
