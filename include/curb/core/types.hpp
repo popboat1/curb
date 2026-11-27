@@ -66,7 +66,9 @@ enum class RejectReason : uint8_t {
     DuplicateOrderId = 5,
     UnknownOrder = 6,
     SessionClosed = 7,
-    InsufficientCash = 8
+    InsufficientCash = 8,
+    PoolFull = 9,
+    InvalidOrderId = 10
 };
 
 inline std::string_view to_string(Side side) {
