@@ -69,6 +69,7 @@ private:
     std::unordered_map<std::string, InstrumentSpec> specs_;
     std::unordered_map<OrderId, CashReservation> order_cash_locks_;
     std::unordered_map<OrderId, ShareReservation> order_share_locks_;
+    std::unordered_map<OrderId, double> order_filled_notional_;
 
 public:
     InstrumentSpec get_spec(const std::string& symbol) const {
@@ -158,11 +159,21 @@ public:
     }
 
     // updates cash, average entry price, realized pnl, and reservations on fill
-    void on_fill(const Fill& fill, const IFeeModel* fee_model = nullptr) {
-        if (fill.quantity <= 0) return;
+    double on_fill(const Fill& fill, const IFeeModel* fee_model = nullptr) {
+        if (fill.quantity <= 0) return 0.0;
 
         InstrumentSpec spec = get_spec(fill.symbol);
-        double fee = fee_model ? fee_model->calculate_fee(fill) : 0.0;
+        double prior_notional = 0.0;
+        if (fill.order_id != 0) {
+            auto it = order_filled_notional_.find(fill.order_id);
+            if (it != order_filled_notional_.end()) {
+                prior_notional = it->second;
+            }
+        }
+        double fee = fee_model ? fee_model->calculate_incremental_fee(fill, prior_notional) : 0.0;
+        if (fill.order_id != 0) {
+            order_filled_notional_[fill.order_id] = prior_notional + fill.notional();
+        }
         double fill_notional = spec.notional(fill.price, fill.quantity);
 
         Position& pos = positions_[fill.symbol];
@@ -239,6 +250,7 @@ public:
                 pos.quantity -= fill.quantity;
             }
         }
+        return fee;
     }
 
     // updates mark price for unrealized pnl and total equity calculation

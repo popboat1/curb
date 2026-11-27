@@ -81,3 +81,23 @@ TEST_CASE("Portfolio: Cash reservation, PnL, and Fractional Kelly", "[core][port
     curb::Quantity kelly_qty = portfolio.fractional_kelly_qty("BBCA", 9500.0, 0.60, 2.0, 0.25, 0.20);
     REQUIRE(kelly_qty == 1000);
 }
+
+TEST_CASE("Fees: IdxEquityFeeModel applies Rp 5000 minimum ticket floor once per order across partial fills", "[fee]") {
+    curb::Portfolio portfolio(10'000'000.0);
+    portfolio.register_instrument(curb::InstrumentSpec::idx_equity("DEWA", 200.0, 270.0, 130.0));
+    curb::IdxEquityFeeModel fee_model;
+
+    // 3 partial fills on order_id = 55 totaling 1,000 shares @ 200 (notional 200,000; raw fee 303 < 5,000)
+    curb::Fill f1{curb::Side::Buy, 200.0, 100, true, 55, "DEWA", 1000};
+    curb::Fill f2{curb::Side::Buy, 200.0, 400, true, 55, "DEWA", 2000};
+    curb::Fill f3{curb::Side::Buy, 200.0, 500, true, 55, "DEWA", 3000};
+
+    double fee1 = portfolio.on_fill(f1, &fee_model);
+    double fee2 = portfolio.on_fill(f2, &fee_model);
+    double fee3 = portfolio.on_fill(f3, &fee_model);
+
+    REQUIRE(fee1 == Catch::Approx(5000.0));
+    REQUIRE(fee2 == Catch::Approx(0.0));
+    REQUIRE(fee3 == Catch::Approx(0.0));
+    REQUIRE(portfolio.total_fees() == Catch::Approx(5000.0));
+}

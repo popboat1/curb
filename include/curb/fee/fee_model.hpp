@@ -1,7 +1,7 @@
 #pragma once
 
-#include <functional>
 #include <algorithm>
+#include <functional>
 #include <string>
 #include "curb/core/types.hpp"
 
@@ -15,6 +15,7 @@ struct Fill {
     OrderId order_id{0};
     std::string symbol{};
     int64_t timestamp_ns{0};
+    double fee{0.0};
 
     double notional() const noexcept {
         return price * static_cast<double>(quantity);
@@ -25,9 +26,14 @@ class IFeeModel {
 public:
     virtual ~IFeeModel() = default;
     virtual double calculate_fee(const Fill& fill) const = 0;
+
+    // per-order incremental fee given cumulative already-filled notional on the same order
+    virtual double calculate_incremental_fee(const Fill& fill, double /*prior_order_notional*/) const {
+        return calculate_fee(fill);
+    }
 };
 
-// flat basis points fee model (asymetric buy/sell)
+// flat basis points fee model (asymmetric buy/sell)
 class BpsFeeModel : public IFeeModel {
 private:
     double buy_rate_;
@@ -61,6 +67,16 @@ public:
         double notional = fill.notional();
         double raw_fee = notional * ((fill.side == Side::Buy) ? buy_rate_ : sell_rate_);
         return std::max(raw_fee, min_ticket_fee_);
+    }
+
+    // applies minimum ticket floor once per order rather than once per partial fill
+    double calculate_incremental_fee(const Fill& fill, double prior_order_notional) const override {
+        if (fill.quantity <= 0 || fill.price <= 0.0) return 0.0;
+        double rate = (fill.side == Side::Buy) ? buy_rate_ : sell_rate_;
+        double prior = std::max(0.0, prior_order_notional);
+        double prev_fee = (prior > 0.0) ? std::max(prior * rate, min_ticket_fee_) : 0.0;
+        double new_fee = std::max((prior + fill.notional()) * rate, min_ticket_fee_);
+        return std::max(0.0, new_fee - prev_fee);
     }
 };
 
