@@ -29,7 +29,12 @@ public:
 
     [[nodiscard]] GatewayMode mode() const noexcept { return mode_; }
     void set_mode(GatewayMode mode) noexcept { mode_ = mode; }
-    void set_seed(uint64_t seed) noexcept { rng_.seed(seed); }
+    void set_seed(uint64_t seed) noexcept {
+        rng_.seed(seed);
+        // clear cached normal/polar state so identical seeds reproduce identical streams
+        wire_dist_.reset();
+        jitter_dist_.reset();
+    }
 
     // sample wire transport latency in nanoseconds
     int64_t sample_wire_latency_ns(int32_t distance_km = 0) noexcept {

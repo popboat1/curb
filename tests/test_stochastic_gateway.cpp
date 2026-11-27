@@ -25,4 +25,10 @@ TEST_CASE("StochasticGateway: ZeroLatency vs Stochastic priority displacement", 
     curb::StochasticGateway gw_stoch_repeat(curb::GatewayMode::RealisticStochastic, 42);
     REQUIRE(gw_stoch_repeat.sample_wire_latency_ns(100) == lat_ns);
     REQUIRE(gw_stoch_repeat.sample_matching_jitter_ns() == jitter_ns);
+
+    // set_seed() must reset internal distribution state even after odd number of draws
+    gw_stoch_repeat.sample_wire_latency_ns(100);
+    gw_stoch_repeat.set_seed(42);
+    REQUIRE(gw_stoch_repeat.sample_wire_latency_ns(100) == lat_ns);
+    REQUIRE(gw_stoch_repeat.sample_matching_jitter_ns() == jitter_ns);
 }
