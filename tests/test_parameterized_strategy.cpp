@@ -167,3 +167,55 @@ TEST_CASE("ParameterizedStrategy: short selling lifecycle when allow_short is en
     pos = ctx.get_position("BUMI");
     REQUIRE(pos.quantity == -500);
 }
+
+TEST_CASE("ParameterizedStrategy: lot-aligned TP1, no exit spam, tick snapping, and EV Hold", "[strategy]") {
+    IdxEquityFeeModel fee_model;
+    IdxFraksi tick_rule;
+
+    StrategyContext ctx(50'000'000.0, 0);
+    ctx.set_fee_model(&fee_model);
+    ctx.set_tick_rule(&tick_rule);
+    ctx.register_instrument(InstrumentSpec::idx_equity("BBCA", 9000.0, 10800.0, 7200.0));
+
+    ParameterizedStrategyConfig cfg;
+    cfg.shark_score_entry_long = 0.50;
+    cfg.take_profit_1 = 0.05;
+    cfg.take_profit_2 = 0.20;
+    cfg.stop_loss = 0.03;
+    cfg.fixed_order_quantity = 300; // 3 lots -> half is 150, lot-aligned must be 100!
+    ParameterizedStrategy strat(cfg);
+    strat.on_init(ctx);
+
+    // 1. EV Hold when negative alpha
+    MarketEvent q1(100'000'000LL, "BBCA", EventType::Quote, 9000.0, 5000);
+    q1.side = Side::Buy;
+    ctx.step_event(q1, strat);
+    MarketEvent q2(100'000'000LL, "BBCA", EventType::Quote, 9025.0, 1000);
+    q2.side = Side::Sell;
+    ctx.step_event(q2, strat);
+
+    MarketEvent hold_bar(150'000'000LL, "BBCA", EventType::Bar, 9000.0, 1000);
+    hold_bar.features = {0.80, -0.01}; // negative expected alpha -> EV router returns Hold
+    ctx.step_event(hold_bar, strat);
+    REQUIRE(ctx.portfolio().locked_cash() == Catch::Approx(0.0));
+
+    // 2. Valid entry at off-tick bar price snaps cleanly and fills 300 shares
+    MarketEvent entry_bar(200'000'000LL, "BBCA", EventType::Bar, 9012.0, 10000);
+    entry_bar.features = {0.80, 0.02};
+    ctx.step_event(entry_bar, strat);
+
+    MarketEvent fill_entry(250'000'000LL, "BBCA", EventType::Trade, 9000.0, 10000);
+    ctx.step_event(fill_entry, strat);
+    REQUIRE(ctx.get_position("BBCA").quantity == 300);
+
+    // 3. Repeated TP1 bars with off-tick price 9510 must snap and NOT spam duplicate exit orders
+    MarketEvent tp1_a(300'000'000LL, "BBCA", EventType::Bar, 9510.0, 5000);
+    tp1_a.close = 9510.0;
+    ctx.step_event(tp1_a, strat);
+    REQUIRE(ctx.get_position("BBCA").locked_sell_qty == 100); // lot-aligned 100 (not 150)
+
+    MarketEvent tp1_b(350'000'000LL, "BBCA", EventType::Bar, 9510.0, 5000);
+    tp1_b.close = 9510.0;
+    ctx.step_event(tp1_b, strat);
+    REQUIRE(ctx.get_position("BBCA").locked_sell_qty == 100); // still 100, not 200
+}
