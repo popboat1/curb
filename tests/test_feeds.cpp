@@ -155,3 +155,74 @@ TEST_CASE("Feed: PointInTimeStore lookahead defense", "[feed]") {
     REQUIRE(late_time.has_value());
     REQUIRE(late_time->at(0) == 0.80);
 }
+
+TEST_CASE("Feed: DataSanitizer multi-symbol isolation and IDX ARB regimes", "[feed]") {
+    // 1. Multi-symbol isolation: BBCA @ 9000 must not drop DEWA @ 350 or backward-offset symbol
+    DataSanitizer multi;
+    REQUIRE(multi.is_valid_trade(1000, 9000.0, 100, 9000.0, {}, nullptr, "BBCA"));
+    REQUIRE(multi.is_valid_trade(500, 350.0, 100, 350.0, {}, nullptr, "DEWA"));
+    REQUIRE(multi.dropped_count() == 0);
+
+    // 2. IDX Kep-00158/BEI/10-2026 Asymmetric7_Oct2026 across all 5 price tiers
+    SanitizeConfig cfg7;
+    cfg7.arb_regime = IdxArbRegime::Asymmetric7_Oct2026;
+    cfg7.max_tick_jump_pct = 0.0;
+    cfg7.enforce_monotonic_time = false;
+    DataSanitizer s7(cfg7);
+
+    // Tier 1: [1, 10] -> +1 / -1
+    REQUIRE(s7.is_valid_trade(100, 11.0, 100, 10.0, {}, nullptr, "T10"));
+    REQUIRE_FALSE(s7.is_valid_trade(101, 12.0, 100, 10.0, {}, nullptr, "T10"));
+    REQUIRE(s7.is_valid_trade(102, 9.0, 100, 10.0, {}, nullptr, "T10"));
+    REQUIRE_FALSE(s7.is_valid_trade(103, 8.0, 100, 10.0, {}, nullptr, "T10"));
+
+    // Tier 2: [11, 14] -> +35% / -1
+    REQUIRE(s7.is_valid_trade(100, 18.0, 100, 14.0, {}, nullptr, "T14"));
+    REQUIRE_FALSE(s7.is_valid_trade(101, 19.0, 100, 14.0, {}, nullptr, "T14"));
+    REQUIRE(s7.is_valid_trade(102, 13.0, 100, 14.0, {}, nullptr, "T14"));
+    REQUIRE_FALSE(s7.is_valid_trade(103, 12.0, 100, 14.0, {}, nullptr, "T14"));
+
+    // Tier 3a: prev_close = 15 -> +35% / -7% (ARB 13.95)
+    REQUIRE(s7.is_valid_trade(100, 14.0, 100, 15.0, {}, nullptr, "T15"));
+    REQUIRE_FALSE(s7.is_valid_trade(101, 13.0, 100, 15.0, {}, nullptr, "T15"));
+
+    // Tier 3b: prev_close = 200 -> +35% (270) / -7% (186)
+    REQUIRE(s7.is_valid_trade(100, 270.0, 100, 200.0, {}, nullptr, "T200"));
+    REQUIRE_FALSE(s7.is_valid_trade(101, 271.0, 100, 200.0, {}, nullptr, "T200"));
+    REQUIRE(s7.is_valid_trade(102, 186.0, 100, 200.0, {}, nullptr, "T200"));
+    REQUIRE_FALSE(s7.is_valid_trade(103, 185.0, 100, 200.0, {}, nullptr, "T200"));
+
+    // Tier 4: prev_close = 5000 -> +25% (6250) / -7% (4650)
+    REQUIRE(s7.is_valid_trade(100, 6250.0, 100, 5000.0, {}, nullptr, "T5K"));
+    REQUIRE_FALSE(s7.is_valid_trade(101, 6260.0, 100, 5000.0, {}, nullptr, "T5K"));
+    REQUIRE(s7.is_valid_trade(102, 4650.0, 100, 5000.0, {}, nullptr, "T5K"));
+    REQUIRE_FALSE(s7.is_valid_trade(103, 4640.0, 100, 5000.0, {}, nullptr, "T5K"));
+
+    // Tier 5: prev_close = 9000 -> +20% (10800) / -7% (8370)
+    REQUIRE(s7.is_valid_trade(100, 10800.0, 100, 9000.0, {}, nullptr, "T9K"));
+    REQUIRE_FALSE(s7.is_valid_trade(101, 10825.0, 100, 9000.0, {}, nullptr, "T9K"));
+    REQUIRE(s7.is_valid_trade(102, 8375.0, 100, 9000.0, {}, nullptr, "T9K"));
+    REQUIRE_FALSE(s7.is_valid_trade(103, 8350.0, 100, 9000.0, {}, nullptr, "T9K"));
+
+    // 3. AutoByDate switching around 2026-10-20 00:00 WIB .. 2026-12-31 23:59:59 WIB
+    SanitizeConfig cfg_auto;
+    cfg_auto.arb_regime = IdxArbRegime::AutoByDate;
+    cfg_auto.max_tick_jump_pct = 0.0;
+    cfg_auto.enforce_monotonic_time = false;
+    DataSanitizer sauto(cfg_auto);
+
+    constexpr int64_t ts_before = 1'792'429'199'000'000'000LL; // 2026-10-19 23:59:59 WIB (15% ARB -> 850 valid)
+    constexpr int64_t ts_start  = 1'792'429'200'000'000'000LL; // 2026-10-20 00:00:00 WIB (7% ARB -> 850 dropped)
+    constexpr int64_t ts_end_in = 1'798'736'399'000'000'000LL; // 2026-12-31 23:59:59 WIB (7% ARB -> 850 dropped)
+    constexpr int64_t ts_after  = 1'798'736'400'000'000'000LL; // 2027-01-01 00:00:00 WIB (15% ARB -> 850 valid)
+
+    REQUIRE(sauto.is_valid_trade(ts_before, 850.0, 100, 1000.0, {}, nullptr, "AUTO"));
+    REQUIRE_FALSE(sauto.is_valid_trade(ts_start, 850.0, 100, 1000.0, {}, nullptr, "AUTO"));
+    REQUIRE(sauto.is_valid_trade(ts_start, 930.0, 100, 1000.0, {}, nullptr, "AUTO"));
+    REQUIRE_FALSE(sauto.is_valid_trade(ts_end_in, 850.0, 100, 1000.0, {}, nullptr, "AUTO"));
+    REQUIRE(sauto.is_valid_trade(ts_after, 850.0, 100, 1000.0, {}, nullptr, "AUTO"));
+
+    // Explicit InstrumentLimits overrides AutoByDate fallback
+    InstrumentLimits custom_limits{1250.0, 850.0, 1000.0};
+    REQUIRE(sauto.is_valid_trade(ts_start, 850.0, 100, 1000.0, custom_limits, nullptr, "AUTO"));
+}
