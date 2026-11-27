@@ -81,14 +81,15 @@ TEST_CASE("SymbolRegistry: O(1) intern and lookup", "[symbol_registry]") {
     SymbolRegistry reg;
     REQUIRE(reg.size() == 0);
 
-    uint32_t bbca_id = reg.intern("BBCA");
-    uint32_t btc_id  = reg.intern("BTC.c.0");
-    REQUIRE(bbca_id == 1);
-    REQUIRE(btc_id == 2);
-    REQUIRE(reg.intern("BBCA") == 1); // idempotent
-    REQUIRE(reg.find_id("BTC.c.0") == 2);
-    REQUIRE(reg.find_id("UNKNOWN") == 0);
-    REQUIRE(reg.symbol_of(1) == "BBCA");
+    uint16_t bbca_id = reg.intern("BBCA");
+    uint16_t btc_id  = reg.intern("BTC.c.0");
+    REQUIRE(bbca_id == 0);
+    REQUIRE(btc_id == 1);
+    REQUIRE(reg.intern("BBCA") == 0); // idempotent
+    REQUIRE(reg.find_id("BBCA") == std::optional<uint16_t>{0});
+    REQUIRE(reg.find_id("BTC.c.0") == std::optional<uint16_t>{1});
+    REQUIRE_FALSE(reg.find_id("UNKNOWN").has_value());
+    REQUIRE(reg.symbol_of(0) == "BBCA");
     REQUIRE(reg.symbol_of(99) == "");
     REQUIRE(reg.size() == 2);
 }
