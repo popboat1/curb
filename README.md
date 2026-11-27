@@ -1,16 +1,16 @@
 # curb
 
-`curb` is a C++20 and nanobind backtesting engine built for Level-3 Market-By-Order replay, FIFO queue-position simulation, and Indonesian Stock Exchange microstructure. I wrote it because standard bar-level backtesters ignore where a passive limit order sits inside a resting queue, how wire latency displaces execution priority, and how exchange tick ladders, asymmetric price limits, and minimum ticket floors reshape real equity curves.
+Most backtesters lie to you in subtle ways. They look at a bar, assume your limit order got filled the moment price touched it, ignore where you actually sat in the queue, and treat exchange tick rules and minimum fees as an afterthought. I built `curb` in C++20 and nanobind to stop lying to myself when testing strategies on real Indonesian equity data and CME Level-3 order books.
 
-The engine exposes two execution paths that share the same fee, tick-rule, and analytics core. `BacktestEngine` drives flexible Python and C++ `IStrategy` callbacks against full Level-2 and Level-3 `OrderBook` state, point-in-time alternative data, and async ML inference windows. `TensorEngine` runs on a zero-allocation hot path, streaming 64-byte cache-line-aligned `CompactMarketEvent` records from memory-mapped binary files through a contiguous `FlatOrderBook` with two-level occupancy bitsets, a fixed-slot `FastFifoQueueMatcher`, and a dual-stage `StochasticGateway`.
+There are two ways to run it depending on what you are doing. When I want to prototype fast in Python, `BacktestEngine` lets you write strategies cleanly against full Level-2 and Level-3 `OrderBook` state, point-in-time alternative data, and delayed ML inference. When I want raw speed for parameter sweeps or walk-forward runs, `TensorEngine` takes over. It memory-maps 64-byte `CompactMarketEvent` records straight off disk via `BinaryMmapFeed`, updates a flat contiguous `FlatOrderBook` with two-level bitsets, tracks queue priority inside a fixed-slot `FastFifoQueueMatcher`, and injects realistic wire and matching jitter through `StochasticGateway` without touching the heap once on the hot path.
 
 ![CME BTC.c.0 L2 Orderbook Liquidity Heatmap and Trade Flow](plots/portfolio/curb_orderflow_book.png)
 
-Microstructure fidelity sits at the center of the simulator. `IdxFraksi` enforces Indonesia's five statutory price tiers and `IdxEquityFeeModel` applies the per-order Rp 5,000 minimum ticket floor once across partial fills rather than per fill. `DataSanitizer` filters non-regular boards, crossed quotes, and off-market prints per symbol, switching automatically across historical and current IDX asymmetric auto-rejection regimes unless explicit daily bounds are supplied.
+A lot of the code here exists specifically for Indonesian market quirks. `IdxFraksi` handles the five statutory price tiers on IDX, and `IdxEquityFeeModel` makes sure the Rp 5,000 minimum ticket floor gets charged once per order across partial fills instead of punishing every tiny fill separately. `DataSanitizer` strips out non-regular boards, crossed books, and stray prints per symbol, and automatically switches between IDX asymmetric auto-rejection rules by date unless you pass explicit daily bounds.
 
 ![Monte Carlo Equity Cloud and Realized Trajectory](plots/portfolio/curb_mc_fan.png)
 
-To validate edge stability after replay, `curb` pairs trade-level excursion tracking with daily-resampled Sharpe, Sortino, and Calmar metrics, a 10,000-path bootstrap Monte Carlo simulator, and a multi-threaded walk-forward dispatcher that shares a single read-only memory map across worker threads with configurable purge and embargo gaps.
+Once a run finishes, `curb` gives you proper daily-resampled Sharpe, Sortino, and Calmar numbers instead of tick-inflated ratios, runs 10,000-path bootstrap Monte Carlo simulations to stress drawdown tails, and spreads walk-forward folds across worker threads sharing one read-only memory map with purge and embargo gaps baked in.
 
 ## Verified Performance
 
@@ -33,7 +33,7 @@ ctest --test-dir build --output-on-failure
 PYTHONPATH=build:python pytest -v
 ```
 
-To verify memory safety under AddressSanitizer and UndefinedBehaviorSanitizer:
+If you want to run everything under AddressSanitizer and UndefinedBehaviorSanitizer:
 
 ```bash
 cmake -S . -B build-san -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCURB_SANITIZE=ON -DPython_EXECUTABLE="$(which python3)"
