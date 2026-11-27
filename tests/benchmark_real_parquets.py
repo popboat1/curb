@@ -5,8 +5,9 @@ import numpy as np
 import polars as pl
 import curb
 
-DATA_DIR = Path('/home/popboat/cuda/backtester/data')
-PLOTS_DIR = Path('/home/popboat/cuda/backtester/plots')
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = REPO_ROOT / 'data'
+PLOTS_DIR = REPO_ROOT / 'plots'
 
 
 class MboBookRecorderStrategy(curb.IStrategy):
