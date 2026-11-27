@@ -283,7 +283,8 @@ inline PerformanceMetrics calculate_performance_metrics(
     double periods_per_year = 252.0,
     double risk_free_rate = 0.0,
     std::span<const double> balance_curve = {},
-    std::span<const double> benchmark_equity = {}) {
+    std::span<const double> benchmark_equity = {},
+    std::span<const Timestamp> timestamps = {}) {
 
     PerformanceMetrics m{};
     double deposit = (initial_capital > 0.0)
@@ -323,13 +324,55 @@ inline PerformanceMetrics calculate_performance_metrics(
         double end_val = eq.back();
         double total_ret = (start_val > 0.0) ? ((end_val - start_val) / start_val) : 0.0;
 
-        eq_returns.reserve(eq.size() - 1);
-        for (size_t i = 1; i < eq.size(); ++i) {
-            double denom = (std::abs(eq[i - 1]) < 1e-12) ? 1e-12 : eq[i - 1];
-            eq_returns.push_back((eq[i] - eq[i - 1]) / denom);
+        // resample multi-day high-frequency equity to daily closes so sharpe/cagr are not inflated
+        std::vector<double> daily_series;
+        std::span<const double> return_series = eq;
+        bool use_daily_series = false;
+        double years = 0.0;
+
+        if (timestamps.size() == eq.size() && timestamps.back() > timestamps.front()) {
+            constexpr int64_t kNsPerDay = 86'400'000'000'000LL;
+            std::vector<double> day_closes;
+            int64_t cur_day = timestamps.front() / kNsPerDay;
+            double cur_close = eq.front();
+            for (size_t i = 1; i < eq.size(); ++i) {
+                int64_t d = timestamps[i] / kNsPerDay;
+                if (d != cur_day) {
+                    day_closes.push_back(cur_close);
+                    cur_day = d;
+                }
+                cur_close = eq[i];
+            }
+            day_closes.push_back(cur_close);
+
+            if (day_closes.size() >= 2) {
+                daily_series.reserve(day_closes.size() + 1);
+                if (deposit > 0.0) {
+                    daily_series.push_back(deposit);
+                }
+                for (double dc : day_closes) {
+                    daily_series.push_back(dc);
+                }
+                if (daily_series.size() > 1) {
+                    return_series = daily_series;
+                    use_daily_series = true;
+                }
+            } else {
+                double elapsed_sec = static_cast<double>(timestamps.back() - timestamps.front()) / 1e9;
+                years = elapsed_sec / (86400.0 * 365.25);
+            }
         }
 
-        double years = static_cast<double>(eq_returns.size()) / std::max(periods_per_year, 1.0);
+        eq_returns.reserve(return_series.size() - 1);
+        for (size_t i = 1; i < return_series.size(); ++i) {
+            double denom = (std::abs(return_series[i - 1]) < 1e-12) ? 1e-12 : return_series[i - 1];
+            eq_returns.push_back((return_series[i] - return_series[i - 1]) / denom);
+        }
+
+        if (use_daily_series || timestamps.size() != eq.size() || timestamps.back() <= timestamps.front()) {
+            years = static_cast<double>(eq_returns.size()) / std::max(periods_per_year, 1.0);
+        }
+
         double cagr = total_ret;
         if (years >= (1.0 / 365.25) && start_val > 0.0 && end_val > 0.0) {
             double raw_cagr = std::pow(end_val / start_val, 1.0 / years) - 1.0;
@@ -382,16 +425,17 @@ inline PerformanceMetrics calculate_performance_metrics(
             double std_r = std::sqrt(sq_diff / static_cast<double>(eq_returns.size() - 1));
             double scale = std::sqrt(std::max(periods_per_year, 1.0));
 
-            if (std_r > 1e-6) {
+            if (std_r > 1e-12) {
                 sharpe = std::clamp((mean_excess / std_r) * scale, -50.0, 50.0);
             }
             if (downside_cnt > 0) {
-                double downside_std = std::sqrt(downside_sq / static_cast<double>(downside_cnt));
-                if (downside_std > 1e-6) {
+                // standard semi-deviation divides across all N observations, not just downside_cnt
+                double downside_std = std::sqrt(downside_sq / static_cast<double>(eq_returns.size()));
+                if (downside_std > 1e-12) {
                     sortino = std::clamp((mean_excess / downside_std) * scale, -50.0, 50.0);
                 }
-            } else if (sharpe > 0.0) {
-                sortino = sharpe;
+            } else if (mean_excess > 0.0) {
+                sortino = 50.0;
             }
         }
 
