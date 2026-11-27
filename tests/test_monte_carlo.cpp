@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <stdexcept>
 #include "curb/analytics/monte_carlo.hpp"
 #include "curb/analytics/wfo.hpp"
 
@@ -63,4 +64,22 @@ TEST_CASE("WFO: Rolling/anchored fold generation and multi-threaded parallel_map
     for (int i = 0; i < 64; ++i) {
         REQUIRE(squares[i] == (i + 1) * (i + 1));
     }
+
+    // Purge + embargo gaps
+    auto purged = generate_wfo_folds(100, 40, 20, 0, false, 5, 5);
+    REQUIRE(purged.size() == 2);
+    REQUIRE(purged[0].train_end == 40);
+    REQUIRE(purged[0].test_start == 45);
+    REQUIRE(purged[0].test_end == 65);
+    REQUIRE(purged[1].train_start == 25);
+    REQUIRE(purged[1].test_end == 90);
+
+    // Worker exceptions propagate cleanly to caller thread
+    std::vector<int> small{1, 2, 3, 4};
+    REQUIRE_THROWS_AS(
+        parallel_map<int>(small, [](int x, size_t) -> int {
+            if (x == 3) throw std::runtime_error("boom");
+            return x;
+        }, 2),
+        std::runtime_error);
 }
