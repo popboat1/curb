@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <limits>
 #include "curb/core/flat_orderbook.hpp"
 
 // verify direct tick array indexing, 16-byte level packing, and o(1) best bid/ask tracking
@@ -10,10 +11,14 @@ TEST_CASE("FlatOrderBook: O(1) tick array operations and L1 cache packing", "[co
     book.init_bounds(50, 150); // bounds 50 to 150 ticks
 
     // initial state has no valid quotes
-    REQUIRE(book.best_bid_tick() == -1);
-    REQUIRE(book.best_ask_tick() == -1);
+    REQUIRE_FALSE(book.has_bid());
+    REQUIRE_FALSE(book.has_ask());
+    REQUIRE(book.best_bid_tick() == curb::FlatOrderBook::NO_TICK);
+    REQUIRE(book.best_ask_tick() == curb::FlatOrderBook::NO_TICK);
     REQUIRE(book.best_bid_volume() == 0);
     REQUIRE(book.best_ask_volume() == 0);
+    REQUIRE_FALSE(book.spread_ticks().has_value());
+    REQUIRE_FALSE(book.mid_tick().has_value());
 
     // set bid at tick 100 with 1,000 lots across 5 orders
     book.set_level(curb::CompactSide::Buy, 100, 1000, 5);
@@ -48,7 +53,8 @@ TEST_CASE("FlatOrderBook: O(1) tick array operations and L1 cache packing", "[co
     // clear level 99: bid retracts to empty
     book.clear_level(curb::CompactSide::Buy, 99);
     REQUIRE(book.volume_at_tick(curb::CompactSide::Buy, 99) == 0);
-    REQUIRE(book.best_bid_tick() == -1);
+    REQUIRE_FALSE(book.has_bid());
+    REQUIRE(book.best_bid_tick() == curb::FlatOrderBook::NO_TICK);
 
     // clear ask 102: ask advances upward to 105
     book.clear_level(curb::CompactSide::Sell, 102);
@@ -57,5 +63,55 @@ TEST_CASE("FlatOrderBook: O(1) tick array operations and L1 cache packing", "[co
 
     // clear ask 105: ask retracts to empty
     book.clear_level(curb::CompactSide::Sell, 105);
-    REQUIRE(book.best_ask_tick() == -1);
+    REQUIRE_FALSE(book.has_ask());
+    REQUIRE(book.best_ask_tick() == curb::FlatOrderBook::NO_TICK);
+}
+
+TEST_CASE("FlatOrderBook: uninitialized safety, signed -1 tick, bitset hops, and bounds", "[core]") {
+    // uninitialized book never segfaults
+    curb::FlatOrderBook uninit;
+    REQUIRE_FALSE(uninit.is_initialized());
+    uninit.set_level(curb::CompactSide::Buy, 100, 500, 1);
+    uninit.apply_delta(curb::CompactSide::Sell, 100, 10, 1);
+    uninit.clear_level(curb::CompactSide::Buy, 100);
+    REQUIRE(uninit.volume_at_tick(curb::CompactSide::Buy, 100) == 0);
+    REQUIRE_FALSE(uninit.has_bid());
+
+    // signed ticks including -1 never collide with NO_TICK
+    curb::FlatOrderBook signed_book;
+    signed_book.init_bounds(-10, 10);
+    signed_book.set_level(curb::CompactSide::Buy, -1, 400, 2);
+    signed_book.set_level(curb::CompactSide::Sell, 1, 300, 1);
+    REQUIRE(signed_book.has_bid());
+    REQUIRE(signed_book.best_bid_tick() == -1);
+    REQUIRE(signed_book.spread_ticks() == std::optional<int64_t>{2});
+    REQUIRE_FALSE(signed_book.is_crossed());
+
+    // crossed book reports is_crossed() and negative spread distinct from empty
+    signed_book.set_level(curb::CompactSide::Buy, 2, 100, 1);
+    REQUIRE(signed_book.is_crossed());
+    REQUIRE(signed_book.spread_ticks() == std::optional<int64_t>{-1});
+
+    // uint32_t clamping in apply_delta
+    signed_book.set_level(curb::CompactSide::Buy, 0, UINT32_MAX - 5, 1);
+    signed_book.apply_delta(curb::CompactSide::Buy, 0, 100, 1);
+    REQUIRE(signed_book.volume_at_tick(curb::CompactSide::Buy, 0) == UINT32_MAX);
+
+    // multi-word bitset traversal across >5000 ticks
+    curb::FlatOrderBook wide;
+    wide.init_bounds(0, 6000);
+    wide.set_level(curb::CompactSide::Buy, 3, 100, 1);
+    wide.set_level(curb::CompactSide::Buy, 5500, 200, 1);
+    wide.clear_level(curb::CompactSide::Buy, 5500);
+    REQUIRE(wide.best_bid_tick() == 3);
+
+    wide.set_level(curb::CompactSide::Sell, 5, 100, 1);
+    wide.set_level(curb::CompactSide::Sell, 5800, 200, 1);
+    wide.clear_level(curb::CompactSide::Sell, 5);
+    REQUIRE(wide.best_ask_tick() == 5800);
+
+    // extreme INT32_MIN..INT32_MAX range throws std::invalid_argument instead of UB/OOM
+    REQUIRE_THROWS_AS(
+        wide.init_bounds(std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()),
+        std::invalid_argument);
 }
