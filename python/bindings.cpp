@@ -1,3 +1,6 @@
+#include <array>
+#include <memory>
+#include <vector>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/trampoline.h>
@@ -26,6 +29,7 @@
 #include "curb/strategy/context.hpp"
 #include "curb/strategy/parameterized_strategy.hpp"
 #include "curb/engine.hpp"
+#include "curb/tensor_engine.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -93,7 +97,9 @@ NB_MODULE(curb_py, m) {
         .value("DuplicateOrderId", RejectReason::DuplicateOrderId)
         .value("UnknownOrder", RejectReason::UnknownOrder)
         .value("SessionClosed", RejectReason::SessionClosed)
-        .value("InsufficientCash", RejectReason::InsufficientCash);
+        .value("InsufficientCash", RejectReason::InsufficientCash)
+        .value("PoolFull", RejectReason::PoolFull)
+        .value("InvalidOrderId", RejectReason::InvalidOrderId);
     m.attr("RejectReason").attr("Ok") = m.attr("RejectReason").attr("None");
 
     nb::enum_<EventType>(m, "EventType")
@@ -151,6 +157,7 @@ NB_MODULE(curb_py, m) {
         .def_rw("order_id", &Fill::order_id)
         .def_rw("symbol", &Fill::symbol)
         .def_rw("timestamp_ns", &Fill::timestamp_ns)
+        .def_rw("fee", &Fill::fee)
         .def("notional", &Fill::notional);
 
     nb::class_<IFeeModel>(m, "IFeeModel");
@@ -161,7 +168,9 @@ NB_MODULE(curb_py, m) {
     nb::class_<IdxEquityFeeModel, IFeeModel>(m, "IdxEquityFeeModel")
         .def(nb::init<double, double, double>(),
              "buy_rate"_a = 0.001515, "sell_rate"_a = 0.002515, "min_ticket_fee"_a = 5000.0)
-        .def("calculate_fee", &IdxEquityFeeModel::calculate_fee);
+        .def("calculate_fee", &IdxEquityFeeModel::calculate_fee)
+        .def("calculate_incremental_fee", &IdxEquityFeeModel::calculate_incremental_fee,
+             "fill"_a, "prior_order_notional"_a);
 
     nb::class_<Position>(m, "Position")
         .def_ro("symbol", &Position::symbol)
@@ -257,7 +266,8 @@ NB_MODULE(curb_py, m) {
         .def("volume_at_price", &OrderBook::volume_at_price);
 
     nb::class_<StrategyContext>(m, "StrategyContext")
-        .def("book", &StrategyContext::book, nb::rv_policy::reference)
+        // reference_internal ties python wrapper lifetime to StrategyContext so temporary chains cannot UAF
+        .def("book", &StrategyContext::book, nb::rv_policy::reference_internal)
         .def("now_ns", &StrategyContext::now_ns)
         .def("cash", &StrategyContext::cash)
         .def("available_cash", &StrategyContext::available_cash)
@@ -299,8 +309,25 @@ NB_MODULE(curb_py, m) {
         .def("run_monte_carlo", &BacktestResult::run_monte_carlo,
              "num_paths"_a = 10000, "ruin_threshold"_a = 0.15, "seed"_a = 42);
 
-    nb::class_<DataSanitizer>(m, "DataSanitizer")
+    nb::enum_<IdxArbRegime>(m, "IdxArbRegime")
+        .value("AutoByDate", IdxArbRegime::AutoByDate)
+        .value("Asymmetric7_Oct2026", IdxArbRegime::Asymmetric7_Oct2026)
+        .value("Asymmetric15", IdxArbRegime::Asymmetric15)
+        .value("SymmetricLegacy", IdxArbRegime::SymmetricLegacy);
+
+    nb::class_<SanitizeConfig>(m, "SanitizeConfig")
         .def(nb::init<>())
+        .def_rw("filter_non_regular_board", &SanitizeConfig::filter_non_regular_board)
+        .def_rw("reject_crossed_books", &SanitizeConfig::reject_crossed_books)
+        .def_rw("enforce_statutory_bounds", &SanitizeConfig::enforce_statutory_bounds)
+        .def_rw("drop_zero_volume_trades", &SanitizeConfig::drop_zero_volume_trades)
+        .def_rw("enforce_monotonic_time", &SanitizeConfig::enforce_monotonic_time)
+        .def_rw("max_tick_jump_pct", &SanitizeConfig::max_tick_jump_pct)
+        .def_rw("max_overnight_gap_pct", &SanitizeConfig::max_overnight_gap_pct)
+        .def_rw("arb_regime", &SanitizeConfig::arb_regime);
+
+    nb::class_<DataSanitizer>(m, "DataSanitizer")
+        .def(nb::init<SanitizeConfig>(), "config"_a = SanitizeConfig{})
         .def("dropped_count", &DataSanitizer::dropped_count)
         .def("reset", &DataSanitizer::reset);
 
@@ -312,7 +339,7 @@ NB_MODULE(curb_py, m) {
         .def("set_sweep_policy", &BacktestEngine::set_sweep_policy)
         .def("set_sanitizer", &BacktestEngine::set_sanitizer, nb::keep_alive<1, 2>())
         .def("register_instrument", &BacktestEngine::register_instrument)
-        .def("context", static_cast<StrategyContext& (BacktestEngine::*)()>(&BacktestEngine::context), nb::rv_policy::reference)
+        .def("context", static_cast<StrategyContext& (BacktestEngine::*)()>(&BacktestEngine::context), nb::rv_policy::reference_internal)
         .def("run_mbo_columns", [](BacktestEngine& self,
                                        const std::string& symbol,
                                        nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> ts,
@@ -352,10 +379,13 @@ NB_MODULE(curb_py, m) {
         .def_rw("symbol_id", &OrderRequest::symbol_id);
 
     nb::enum_<CompactAction>(m, "CompactAction")
+        .value("Unknown", CompactAction::Unknown)
         .value("Add", CompactAction::Add)
-        .value("Modify", CompactAction::Modify)
         .value("Cancel", CompactAction::Cancel)
-        .value("Trade", CompactAction::Trade);
+        .value("Modify", CompactAction::Modify)
+        .value("Execute", CompactAction::Execute)
+        .value("Trade", CompactAction::Trade)
+        .value("Reset", CompactAction::Reset);
 
     nb::enum_<CompactSide>(m, "CompactSide")
         .value("Buy", CompactSide::Buy)
@@ -380,10 +410,14 @@ NB_MODULE(curb_py, m) {
 
     nb::class_<FlatOrderBook>(m, "FlatOrderBook")
         .def(nb::init<>())
+        .def_ro_static("NO_TICK", &FlatOrderBook::NO_TICK)
         .def("init_bounds", &FlatOrderBook::init_bounds, "min_tick"_a, "max_tick"_a)
         .def("set_level", &FlatOrderBook::set_level, "side"_a, "price_tick"_a, "qty"_a, "order_count"_a = 0)
         .def("apply_delta", &FlatOrderBook::apply_delta, "side"_a, "price_tick"_a, "delta_qty"_a, "delta_orders"_a = 0)
         .def("clear_level", &FlatOrderBook::clear_level, "side"_a, "price_tick"_a)
+        .def("has_bid", &FlatOrderBook::has_bid)
+        .def("has_ask", &FlatOrderBook::has_ask)
+        .def("is_crossed", &FlatOrderBook::is_crossed)
         .def("best_bid_tick", &FlatOrderBook::best_bid_tick)
         .def("best_ask_tick", &FlatOrderBook::best_ask_tick)
         .def("best_bid_volume", &FlatOrderBook::best_bid_volume)
@@ -397,19 +431,45 @@ NB_MODULE(curb_py, m) {
 
     nb::class_<SymbolRegistry>(m, "SymbolRegistry")
         .def(nb::init<>())
-        .def("intern", &SymbolRegistry::intern, "symbol"_a)
+        .def("intern", [](SymbolRegistry& self, const std::string& symbol) {
+            return self.intern(symbol);
+        }, "symbol"_a)
         .def("lookup", [](const SymbolRegistry& self, uint16_t id) -> std::string {
             return std::string(self.lookup(id));
         }, "id"_a)
+        .def("symbol_of", [](const SymbolRegistry& self, uint16_t id) -> std::string {
+            return std::string(self.symbol_of(id));
+        }, "id"_a)
+        .def("find_id", [](const SymbolRegistry& self, const std::string& symbol) -> std::optional<uint16_t> {
+            return self.find_id(symbol);
+        }, "symbol"_a)
         .def("size", &SymbolRegistry::size)
         .def("clear", &SymbolRegistry::clear);
 
     nb::class_<FastFifoQueueMatcher>(m, "FastFifoQueueMatcher")
         .def(nb::init<SweepPolicy>(), "sweep_policy"_a = SweepPolicy::Optimistic)
         .def("submit_order", &FastFifoQueueMatcher::submit_order, "req"_a)
-        .def("on_market_trade", &FastFifoQueueMatcher::on_market_trade,
-             "symbol_id"_a, "trade_tick"_a, "trade_volume"_a, "timestamp_ns"_a)
-        .def("on_level_cancel", [](FastFifoQueueMatcher& self, uint16_t symbol_id, Side side, Price price, Quantity canceled_qty, Quantity level_depth, double vpin) {
+        .def("on_market_trade", [](FastFifoQueueMatcher& self,
+                                   uint16_t symbol_id,
+                                   Price trade_price,
+                                   Quantity trade_volume,
+                                   int64_t timestamp_ns) {
+            std::array<Fill, FastFifoQueueMatcher::MAX_ACTIVE_ORDERS> buf{};
+            size_t n = self.on_market_trade(symbol_id, trade_price, trade_volume, timestamp_ns, buf);
+            std::vector<Fill> out;
+            out.reserve(n);
+            for (size_t i = 0; i < n; ++i) {
+                out.push_back(std::move(buf[i]));
+            }
+            return out;
+        }, "symbol_id"_a, "trade_price"_a, "trade_volume"_a, "timestamp_ns"_a)
+        .def("on_level_cancel", [](FastFifoQueueMatcher& self,
+                                   uint16_t symbol_id,
+                                   Side side,
+                                   Price price,
+                                   Quantity canceled_qty,
+                                   Quantity level_depth,
+                                   double vpin) {
             self.on_level_cancel(symbol_id, side, price, canceled_qty, level_depth, vpin);
         }, "symbol_id"_a, "side"_a, "price"_a, "canceled_qty"_a, "level_depth"_a, "vpin"_a = 0.0)
         .def("cancel_order", &FastFifoQueueMatcher::cancel_order, "order_id"_a)
@@ -421,19 +481,22 @@ NB_MODULE(curb_py, m) {
 
     nb::class_<StochasticGateway>(m, "StochasticGateway")
         .def(nb::init<GatewayMode, uint64_t>(), "mode"_a = GatewayMode::ZeroLatency, "seed"_a = 42)
-        .def("sample_wire_latency_ns", &StochasticGateway::sample_wire_latency_ns, "queue_ahead"_a = 0)
+        .def("sample_wire_latency_ns", &StochasticGateway::sample_wire_latency_ns, "distance_km"_a = 0)
         .def("sample_matching_jitter_ns", &StochasticGateway::sample_matching_jitter_ns)
-        .def("total_latency_ns", &StochasticGateway::total_latency_ns, "queue_ahead"_a = 0)
+        .def("total_latency_ns", &StochasticGateway::total_latency_ns, "distance_km"_a = 0)
         .def("mode", &StochasticGateway::mode)
-        .def("set_mode", &StochasticGateway::set_mode, "mode"_a);
+        .def("set_mode", &StochasticGateway::set_mode, "mode"_a)
+        .def("set_seed", &StochasticGateway::set_seed, "seed"_a);
 
     nb::class_<BinaryMmapFeed>(m, "BinaryMmapFeed")
         .def(nb::init<const std::string&>(), "path"_a)
         .def("total_events", &BinaryMmapFeed::total_events)
         .def("has_next", &BinaryMmapFeed::has_next)
+        .def("has_header", &BinaryMmapFeed::has_header)
         .def("current_index", &BinaryMmapFeed::current_index)
-        .def("next", &BinaryMmapFeed::next, nb::rv_policy::reference)
-        .def("peek", &BinaryMmapFeed::peek, nb::rv_policy::reference)
+        .def("at", &BinaryMmapFeed::at, "index"_a)
+        .def("next", &BinaryMmapFeed::next, nb::rv_policy::reference_internal)
+        .def("peek", &BinaryMmapFeed::peek, nb::rv_policy::reference_internal)
         .def("seek_to", &BinaryMmapFeed::seek_to, "index"_a)
         .def("reset", &BinaryMmapFeed::reset);
 
@@ -472,55 +535,190 @@ NB_MODULE(curb_py, m) {
         .def("config", &ParameterizedStrategy::config)
         .def("set_config", &ParameterizedStrategy::set_config, "config"_a);
 
+    nb::class_<WfoFold>(m, "WfoFold")
+        .def_ro("fold_id", &WfoFold::fold_id)
+        .def_ro("train_start", &WfoFold::train_start)
+        .def_ro("train_end", &WfoFold::train_end)
+        .def_ro("test_start", &WfoFold::test_start)
+        .def_ro("test_end", &WfoFold::test_end);
+
+    nb::class_<WfoFoldResult>(m, "WfoFoldResult")
+        .def_ro("fold_id", &WfoFoldResult::fold_id)
+        .def_ro("train_start", &WfoFoldResult::train_start)
+        .def_ro("train_end", &WfoFoldResult::train_end)
+        .def_ro("test_start", &WfoFoldResult::test_start)
+        .def_ro("test_end", &WfoFoldResult::test_end)
+        .def_ro("best_config_index", &WfoFoldResult::best_config_index)
+        .def_ro("is_metrics", &WfoFoldResult::is_metrics)
+        .def_ro("oos_metrics", &WfoFoldResult::oos_metrics);
+
+    m.def("generate_wfo_folds", &generate_wfo_folds,
+          "total_size"_a, "train_window"_a, "test_window"_a,
+          "step_size"_a = 0, "anchored"_a = false, "purge_gap"_a = 0, "embargo_gap"_a = 0);
+
+    nb::class_<TensorEngineConfig>(m, "TensorEngineConfig")
+        .def(nb::init<>())
+        .def_rw("initial_cash", &TensorEngineConfig::initial_cash)
+        .def_rw("tick_value", &TensorEngineConfig::tick_value)
+        .def_rw("min_tick", &TensorEngineConfig::min_tick)
+        .def_rw("max_tick", &TensorEngineConfig::max_tick)
+        .def_rw("gateway_mode", &TensorEngineConfig::gateway_mode)
+        .def_rw("gateway_seed", &TensorEngineConfig::gateway_seed)
+        .def_rw("gateway_distance_km", &TensorEngineConfig::gateway_distance_km)
+        .def_rw("sweep_policy", &TensorEngineConfig::sweep_policy)
+        .def_rw("default_spec", &TensorEngineConfig::default_spec)
+        .def_rw("use_idx_tick_rule", &TensorEngineConfig::use_idx_tick_rule)
+        .def_rw("buy_fee_rate", &TensorEngineConfig::buy_fee_rate)
+        .def_rw("sell_fee_rate", &TensorEngineConfig::sell_fee_rate)
+        .def_rw("min_ticket_fee", &TensorEngineConfig::min_ticket_fee)
+        .def_rw("periods_per_year", &TensorEngineConfig::periods_per_year)
+        .def_rw("risk_free_rate", &TensorEngineConfig::risk_free_rate)
+        .def_rw("record_equity_curve", &TensorEngineConfig::record_equity_curve);
+
+    nb::class_<TensorEngineResult>(m, "TensorEngineResult")
+        .def_ro("timestamps", &TensorEngineResult::timestamps)
+        .def_ro("equity_curve", &TensorEngineResult::equity_curve)
+        .def_ro("balance_curve", &TensorEngineResult::balance_curve)
+        .def_ro("trades", &TensorEngineResult::trades)
+        .def_ro("metrics", &TensorEngineResult::metrics)
+        .def_ro("events_processed", &TensorEngineResult::events_processed)
+        .def_ro("total_fills", &TensorEngineResult::total_fills);
+
+    nb::class_<TensorEngine>(m, "TensorEngine")
+        .def(nb::init<TensorEngineConfig>(), "config"_a = TensorEngineConfig{})
+        .def("run", [](TensorEngine& self, const BinaryMmapFeed& feed, const ParameterizedStrategyConfig& cfg) {
+            return self.run(feed, cfg);
+        }, "feed"_a, "strategy_config"_a = ParameterizedStrategyConfig{})
+        .def("run_slice", [](TensorEngine& self, const BinaryMmapFeed& feed, size_t start_idx, size_t end_idx, const ParameterizedStrategyConfig& cfg) {
+            return self.run_slice(feed, start_idx, end_idx, cfg);
+        }, "feed"_a, "start_idx"_a, "end_idx"_a, "strategy_config"_a = ParameterizedStrategyConfig{});
+
     m.def("run_parallel_wfo", [](const std::vector<ParameterizedStrategyConfig>& configs,
-                                 const std::vector<std::string>& data_paths,
+                                 const std::string& data_path,
+                                 size_t train_window,
+                                 size_t test_window,
+                                 size_t step_size,
+                                 bool anchored,
+                                 size_t purge_gap,
+                                 size_t embargo_gap,
                                  double initial_cash,
-                                 size_t num_threads) {
+                                 size_t num_threads,
+                                 GatewayMode gateway_mode,
+                                 uint64_t gateway_seed) {
+        nb::gil_scoped_release release;
+        if (configs.empty()) {
+            return std::vector<WfoFoldResult>{};
+        }
+
+        BinaryMmapFeed feed(data_path);
+        auto folds = generate_wfo_folds(
+            feed.total_events(), train_window, test_window, step_size, anchored, purge_gap, embargo_gap);
+        if (folds.empty()) {
+            return std::vector<WfoFoldResult>{};
+        }
+
+        TensorEngineConfig base_cfg{};
+        base_cfg.initial_cash = initial_cash;
+        base_cfg.gateway_mode = gateway_mode;
+        base_cfg.gateway_seed = gateway_seed;
+        base_cfg.record_equity_curve = true;
+
+        std::vector<std::pair<size_t, size_t>> is_tasks;
+        is_tasks.reserve(folds.size() * configs.size());
+        for (size_t f = 0; f < folds.size(); ++f) {
+            for (size_t c = 0; c < configs.size(); ++c) {
+                is_tasks.emplace_back(f, c);
+            }
+        }
+
+        // evaluate every (fold, config) in-sample slice across threads sharing one read-only mmap
+        auto is_results = parallel_map<std::pair<size_t, size_t>>(
+            is_tasks,
+            [&](const std::pair<size_t, size_t>& task, size_t) {
+                const auto& fold = folds[task.first];
+                TensorEngine engine(base_cfg);
+                return engine.run_slice(feed, fold.train_start, fold.train_end, configs[task.second]).metrics;
+            },
+            num_threads);
+
+        std::vector<size_t> best_cfg_idx(folds.size(), 0);
+        for (size_t f = 0; f < folds.size(); ++f) {
+            size_t best_c = 0;
+            for (size_t c = 1; c < configs.size(); ++c) {
+                const auto& cand = is_results[f * configs.size() + c];
+                const auto& cur = is_results[f * configs.size() + best_c];
+                if (cand.sharpe_ratio > cur.sharpe_ratio ||
+                    (cand.sharpe_ratio == cur.sharpe_ratio && cand.total_net_profit > cur.total_net_profit)) {
+                    best_c = c;
+                }
+            }
+            best_cfg_idx[f] = best_c;
+        }
+
+        std::vector<size_t> fold_indices(folds.size());
+        for (size_t f = 0; f < folds.size(); ++f) fold_indices[f] = f;
+
+        auto oos_results = parallel_map<size_t>(
+            fold_indices,
+            [&](size_t f, size_t) {
+                const auto& fold = folds[f];
+                size_t best_c = best_cfg_idx[f];
+                TensorEngine engine(base_cfg);
+                auto oos_metrics = engine.run_slice(feed, fold.test_start, fold.test_end, configs[best_c]).metrics;
+                return WfoFoldResult{
+                    fold.fold_id,
+                    fold.train_start,
+                    fold.train_end,
+                    fold.test_start,
+                    fold.test_end,
+                    best_c,
+                    is_results[f * configs.size() + best_c],
+                    oos_metrics
+                };
+            },
+            num_threads);
+
+        return oos_results;
+    }, "configs"_a, "data_path"_a, "train_window"_a, "test_window"_a,
+       "step_size"_a = 0, "anchored"_a = false, "purge_gap"_a = 0, "embargo_gap"_a = 0,
+       "initial_cash"_a = 100'000'000.0, "num_threads"_a = 0,
+       "gateway_mode"_a = GatewayMode::ZeroLatency, "gateway_seed"_a = 42);
+
+    m.def("run_parallel_grid", [](const std::vector<ParameterizedStrategyConfig>& configs,
+                                  const std::vector<std::string>& data_paths,
+                                  double initial_cash,
+                                  size_t num_threads,
+                                  GatewayMode gateway_mode,
+                                  uint64_t gateway_seed) {
         nb::gil_scoped_release release;
 
+        // map each unique data file once and share across worker threads
+        std::vector<std::unique_ptr<BinaryMmapFeed>> feeds;
+        feeds.reserve(data_paths.size());
+        for (const auto& path : data_paths) {
+            feeds.push_back(std::make_unique<BinaryMmapFeed>(path));
+        }
+
         std::vector<std::pair<size_t, size_t>> tasks;
+        tasks.reserve(configs.size() * feeds.size());
         for (size_t c = 0; c < configs.size(); ++c) {
-            for (size_t d = 0; d < data_paths.size(); ++d) {
+            for (size_t d = 0; d < feeds.size(); ++d) {
                 tasks.emplace_back(c, d);
             }
         }
 
-        auto results = parallel_map(
-            std::span<const std::pair<size_t, size_t>>(tasks.data(), tasks.size()),
+        TensorEngineConfig base_cfg{};
+        base_cfg.initial_cash = initial_cash;
+        base_cfg.gateway_mode = gateway_mode;
+        base_cfg.gateway_seed = gateway_seed;
+
+        return parallel_map<std::pair<size_t, size_t>>(
+            tasks,
             [&](const std::pair<size_t, size_t>& task, size_t) {
-                const auto& cfg = configs[task.first];
-                const auto& path = data_paths[task.second];
-
-                IdxEquityFeeModel fee_model;
-                IdxFraksi tick_rule;
-                BacktestEngine engine(initial_cash, 0);
-                engine.set_fee_model(&fee_model);
-                engine.set_tick_rule(&tick_rule);
-
-                ParameterizedStrategy strat(cfg);
-
-                BinaryMmapFeed feed(path);
-                std::vector<MarketEvent> events;
-                events.reserve(feed.total_events());
-                while (feed.has_next()) {
-                    const auto* ev = feed.next();
-                    if (!ev) break;
-                    MarketEvent me{};
-                    me.timestamp_ns = ev->timestamp_ns;
-                    me.order_id = ev->order_id;
-                    me.price = static_cast<double>(ev->price_ticks);
-                    me.quantity = ev->quantity;
-                    me.side = (ev->side == 0) ? Side::Buy : Side::Sell;
-                    me.event_type = (ev->action == 3) ? EventType::Trade : EventType::Quote;
-                    events.push_back(std::move(me));
-                }
-
-                auto res = engine.run(events, strat);
-                return res.metrics;
+                TensorEngine engine(base_cfg);
+                return engine.run(*feeds[task.second], configs[task.first]).metrics;
             },
-            num_threads
-        );
-
-        return results;
-    }, "configs"_a, "data_paths"_a, "initial_cash"_a = 100'000'000.0, "num_threads"_a = 0);
+            num_threads);
+    }, "configs"_a, "data_paths"_a, "initial_cash"_a = 100'000'000.0, "num_threads"_a = 0,
+       "gateway_mode"_a = GatewayMode::ZeroLatency, "gateway_seed"_a = 42);
 }
