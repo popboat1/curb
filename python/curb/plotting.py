@@ -169,6 +169,7 @@ def plot_monte_carlo(
     max_sample_paths: int = 400,
     title: str = "MONTE CARLO FAN",
     show_end_labels: bool = True,
+    result=None,
 ):
     import matplotlib.pyplot as plt
     from matplotlib.collections import LineCollection
@@ -182,9 +183,7 @@ def plot_monte_carlo(
 
         bands = mc_result.percentile_bands
         p05 = np.asarray(bands.p05, dtype=np.float64)
-        p25 = np.asarray(bands.p25, dtype=np.float64)
         p50 = np.asarray(bands.p50, dtype=np.float64)
-        p75 = np.asarray(bands.p75, dtype=np.float64)
         p95 = np.asarray(bands.p95, dtype=np.float64)
         if len(p50) == 0:
             _add_tag(ax, f"{title}  (NO PATHS)")
@@ -192,10 +191,12 @@ def plot_monte_carlo(
 
         p50_s, unit = _scale_currency(p50)
         div = 1e6 if unit == "M" else 1e3 if unit == "K" else 1.0
-        p05_s, p25_s, p75_s, p95_s = p05 / div, p25 / div, p75 / div, p95 / div
         x = np.arange(len(p50_s), dtype=np.float64)
 
-        # draw a faint background cloud plus 36 quantile-stratified highlight strands for texture
+        best_s = p95 / div
+        worst_s = p05 / div
+
+        # draw faint background path cloud and isolate exact best and worst simulated paths
         n_total = int(mc_result.num_paths)
         n_steps = int(mc_result.num_steps)
         raw_paths = np.asarray(mc_result.paths, dtype=np.float64)
@@ -204,25 +205,35 @@ def plot_monte_carlo(
             sub = paths_2d[:min(n_total, max_sample_paths)]
             segs = np.stack([np.broadcast_to(x, sub.shape), sub], axis=-1)
             ax.add_collection(LineCollection(segs, colors="#7E93B0", alpha=0.03, linewidths=0.40, zorder=2))
-            pick = np.argsort(sub[:, -1])[np.linspace(0, len(sub) - 1, min(36, len(sub)), dtype=int)]
-            ax.add_collection(LineCollection(segs[pick], colors="#B6C4D8", alpha=0.14, linewidths=0.55, zorder=2.5))
+            best_s = paths_2d[int(np.argmax(paths_2d[:, -1]))]
+            worst_s = paths_2d[int(np.argmin(paths_2d[:, -1]))]
 
-        ax.fill_between(x, p25_s, p75_s, color=_STEEL, alpha=0.22, zorder=2.6)
-        ax.plot(x, p05_s, color=_ENVELOPE, linestyle=(0, (1.5, 3.0)), linewidth=0.95, alpha=0.82, zorder=3)
-        ax.plot(x, p95_s, color=_ENVELOPE, linestyle=(0, (1.5, 3.0)), linewidth=0.95, alpha=0.82, zorder=3)
-        ax.plot(x, p50_s, color=_WHITE, linewidth=1.3, zorder=4)
+        # overlay realized trade-step equity curve when result is supplied, else median
+        main_s = p50_s
+        main_lbl = "median"
+        if result is not None and len(getattr(result, "trades", ())) + 1 == len(x):
+            pnls = np.fromiter((t.pnl for t in result.trades), dtype=np.float64, count=len(result.trades))
+            realized = float(p50[0]) + np.concatenate(([0.0], np.cumsum(pnls)))
+            main_s = realized / div
+            main_lbl = "equity"
 
-        # clamp y-axis around the 5th-95th fan with headroom for the top-left metadata tag
-        lo, hi = float(p05_s.min()), float(p95_s.max())
+        ax.axhline(float(p50_s[0]), color=_MUTED_LINE, linestyle=":", linewidth=0.7, zorder=1)
+        ax.plot(x, best_s, color=_ICE, linewidth=1.15, alpha=0.92, zorder=3)
+        ax.plot(x, worst_s, color=_ENVELOPE, linestyle=(0, (3.0, 2.0)), linewidth=1.1, alpha=0.90, zorder=3)
+        ax.plot(x, main_s, color=_WHITE, linewidth=1.7, solid_capstyle="round", zorder=4)
+        ax.scatter([x[-1]], [main_s[-1]], s=30, color=_WHITE, linewidths=0, zorder=5)
+
+        lo = float(min(worst_s.min(), main_s.min()))
+        hi = float(max(best_s.max(), main_s.max()))
         span = max(hi - lo, 0.2)
         ax.set_ylim(lo - span * 0.14, hi + span * 0.24)
         ax.set_xlim(-0.5, max(1.0, float(x[-1])) * 1.03)
 
         if show_end_labels:
             _place_end_labels(ax, x[-1], [
-                (f"p95 {p95_s[-1]:,.1f}{unit}", float(p95_s[-1]), _ENVELOPE),
-                (f"p50 {p50_s[-1]:,.1f}{unit}", float(p50_s[-1]), _WHITE),
-                (f"p05 {p05_s[-1]:,.1f}{unit}", float(p05_s[-1]), _ENVELOPE),
+                (f"best {best_s[-1]:,.2f}{unit}", float(best_s[-1]), _ICE),
+                (f"{main_lbl} {main_s[-1]:,.2f}{unit}", float(main_s[-1]), _WHITE),
+                (f"worst {worst_s[-1]:,.2f}{unit}", float(worst_s[-1]), _ENVELOPE),
             ])
         _add_tag(
             ax,
@@ -257,7 +268,7 @@ def plot_tearsheet(
             ]
             plot_equity(result, ax=axes[0], title=header)
             plot_drawdown(result, ax=axes[1])
-            plot_monte_carlo(mc_result, ax=axes[2])
+            plot_monte_carlo(mc_result, ax=axes[2], result=result)
         else:
             fig = plt.figure(figsize=(10.0, 5.8), dpi=140, facecolor=_BG)
             axes = [
