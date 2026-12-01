@@ -349,8 +349,26 @@ NB_MODULE(curb_py, m) {
         .def("reset", &DataSanitizer::reset);
 
     nb::class_<BacktestEngine>(m, "BacktestEngine")
-        .def(nb::init<double, int64_t>(),
-             "initial_cash"_a = 100'000'000.0, "gateway_latency_ns"_a = 0)
+        .def("__init__",
+             [](BacktestEngine* self,
+                double initial_cash,
+                int64_t gateway_latency_ns,
+                IFeeModel* fee_model,
+                ITickRule* tick_rule,
+                DataSanitizer* sanitizer) {
+                 new (self) BacktestEngine(initial_cash, gateway_latency_ns);
+                 if (fee_model) self->set_fee_model(fee_model);
+                 if (tick_rule) self->set_tick_rule(tick_rule);
+                 if (sanitizer) self->set_sanitizer(sanitizer);
+             },
+             "initial_cash"_a = 100'000'000.0,
+             "gateway_latency_ns"_a = 0,
+             "fee_model"_a = nb::none(),
+             "tick_rule"_a = nb::none(),
+             "sanitizer"_a = nb::none(),
+             nb::keep_alive<1, 4>(),
+             nb::keep_alive<1, 5>(),
+             nb::keep_alive<1, 6>())
         .def("set_fee_model", &BacktestEngine::set_fee_model, nb::keep_alive<1, 2>())
         .def("set_tick_rule", &BacktestEngine::set_tick_rule, nb::keep_alive<1, 2>())
         .def("set_sweep_policy", &BacktestEngine::set_sweep_policy)

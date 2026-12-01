@@ -353,6 +353,99 @@ def test_python_package_hygiene_and_rcparams_isolation():
     assert dict(plt.rcParams) == before
 
 
+def test_backtest_engine_inline_kwargs_keep_alive():
+    import gc
+
+    class KwargsAuditStrategy(curb.IStrategy):
+        def __init__(self):
+            super().__init__()
+            self.bad_tick_reason = None
+            self.bought = False
+            self.sold = False
+
+        def on_init(self, ctx: curb.StrategyContext):
+            ctx.register_instrument(curb.InstrumentSpec.idx_equity("BBCA", 9000.0, 10800.0, 7200.0))
+
+        def on_trade(self, t: curb.MarketEvent, ctx: curb.StrategyContext):
+            if self.bad_tick_reason is None:
+                # 9010 is off the 25-idr tick grid for >= 5000
+                _, self.bad_tick_reason = ctx.buy_limit("BBCA", 9010.0, 100)
+            pos = ctx.get_position("BBCA").quantity
+            if not self.bought and pos == 0:
+                ctx.buy_limit("BBCA", 9000.0, 100)
+                self.bought = True
+            elif not self.sold and pos == 100 and t.price == 9100.0:
+                ctx.sell_limit("BBCA", 9100.0, 100)
+                self.sold = True
+
+    # pass temporary fee_model, tick_rule, and sanitizer inline and force gc before run
+    eng = curb.BacktestEngine(
+        initial_cash=10_000_000.0,
+        gateway_latency_ns=0,
+        fee_model=curb.IdxEquityFeeModel(),
+        tick_rule=curb.IdxFraksi(),
+        sanitizer=curb.DataSanitizer(),
+    )
+    gc.collect()
+    gc.collect()
+
+    ng_dirty = curb.MarketEvent(500_000_000, "BBCA", curb.EventType.Trade, 9000.0, 100)
+    ng_dirty.market_board = "NG"
+    events = [
+        ng_dirty,
+        curb.MarketEvent(1_000_000_000, "BBCA", curb.EventType.Trade, 9000.0, 500),
+        curb.MarketEvent(2_000_000_000, "BBCA", curb.EventType.Trade, 9000.0, 500),
+        curb.MarketEvent(3_000_000_000, "BBCA", curb.EventType.Trade, 9100.0, 500),
+        curb.MarketEvent(4_000_000_000, "BBCA", curb.EventType.Trade, 9100.0, 500),
+    ]
+    strat = KwargsAuditStrategy()
+    res = eng.run(events, strat)
+
+    assert res.events_dropped == 1
+    assert strat.bad_tick_reason == curb.RejectReason.InvalidTick
+    assert len(res.fills) == 2
+    assert abs(res.fills[0].fee - 5000.0) < 1e-9
+    assert abs(res.fills[1].fee - 5000.0) < 1e-9
+
+
+def test_bars_from_df_and_star_import():
+    import polars as pl
+    import curb as curb_pkg
+
+    raw = {
+        "timestamp_ns": [1_000_000_000, 2_000_000_000],
+        "symbol": ["BBCA", "BBCA"],
+        "open": [9000.0, 9025.0],
+        "high": [9050.0, 9075.0],
+        "low": [8975.0, 9000.0],
+        "close": [9025.0, 9050.0],
+        "volume": [1000, 1500],
+    }
+    feats = [[0.25, -0.5], [0.75, 0.1]]
+    ev_dict = curb_pkg.bars_from_df(raw, features=feats)
+    assert len(ev_dict) == 2
+    assert ev_dict[0].event_type == curb_pkg.EventType.Bar
+    assert ev_dict[0].symbol == "BBCA"
+    assert ev_dict[0].open == 9000.0 and ev_dict[0].close == 9025.0 and ev_dict[0].volume == 1000
+    assert ev_dict[1].features == [0.75, 0.1]
+
+    df_pl = pl.DataFrame({
+        "timestamp": [1_000_000_000, 2_000_000_000],
+        "open": [100.0, 102.0],
+        "high": [103.0, 105.0],
+        "low": [99.0, 101.0],
+        "close": [102.0, 104.0],
+        "volume": [500, 600],
+    })
+    ev_pl = curb_pkg.bars_from_df(df_pl, symbol="DEWA")
+    assert len(ev_pl) == 2
+    assert ev_pl[0].symbol == "DEWA" and ev_pl[1].close == 104.0 and ev_pl[1].volume == 600
+
+    ns = {}
+    exec("from curb import *", ns)
+    assert "bars_from_df" in ns
+
+
 if __name__ == "__main__":
     test_python_strategy_and_monte_carlo()
     test_1m_event_throughput()
