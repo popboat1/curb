@@ -46,4 +46,4 @@ LD_PRELOAD="$LIBASAN:$LIBSTDCXX" ASAN_OPTIONS=detect_leaks=0 PYTHONPATH=build-sa
 
 ## Demo
 
-Interactive walkthrough notebook coming soon.
+Walk through the full Python and C++ feature set in [demo/notebook.ipynb](demo/notebook.ipynb).
