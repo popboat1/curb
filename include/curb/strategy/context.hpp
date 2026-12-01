@@ -61,6 +61,9 @@ private:
     }
 
     void process_fill(Fill fill, IStrategy& strategy) {
+        InstrumentSpec spec = portfolio_.get_spec(fill.symbol);
+        fill.multiplier = spec.multiplier;
+        fill.qty_scale = spec.qty_scale();
         fill.fee = portfolio_.on_fill(fill, fee_model_);
         fill_history_.push_back(fill);
         strategy.on_fill(fill, *this);
@@ -167,28 +170,50 @@ public:
             symbol, price, win_prob, payoff_ratio, kelly_fraction, max_allocation_pct);
     }
 
-    // submits an order request with rate-limit check and buying-power/share reservation
+    // submits an order request with rate-limit, synchronous pre-trade checks, and reservation
     std::pair<OrderId, RejectReason> submit_order(OrderRequest req) {
         if (req.order_id == 0) req.order_id = next_order_id_++;
         if (req.timestamp_ns == 0) req.timestamp_ns = now_ns_;
 
-        ensure_symbol(req.symbol);
+        auto& state = ensure_symbol(req.symbol);
 
         if (order_rate_limiter_ && !order_rate_limiter_->try_acquire(now_ns_)) {
             return {req.order_id, RejectReason::SessionClosed};
         }
 
+        // validate qty, price, lot, bounds, and tick synchronously before locking cash or shares
+        if (req.quantity <= 0 ||
+            (req.order_type == OrderType::Limit && (!std::isfinite(req.price) || req.price <= 0.0))) {
+            return {req.order_id, RejectReason::InvalidPriceOrQty};
+        }
+        if (state.has_spec) {
+            if (!state.spec.is_valid_lot(req.quantity)) {
+                return {req.order_id, RejectReason::InvalidLot};
+            }
+            if (req.order_type == OrderType::Limit && !state.spec.limits.is_within_bounds(req.price)) {
+                return {req.order_id, RejectReason::PriceOutOfLimits};
+            }
+        }
+        if (tick_rule_ && req.order_type == OrderType::Limit && !tick_rule_->is_valid(req.price)) {
+            return {req.order_id, RejectReason::InvalidTick};
+        }
+
         // estimate reservation price for market orders from top of book
         OrderRequest reserve_req = req;
         if (reserve_req.order_type == OrderType::Market && reserve_req.price <= 0.0) {
-            const auto& bk = ensure_symbol(req.symbol).book;
+            const auto& bk = state.book;
             reserve_req.price = (req.side == Side::Buy) ? bk.best_ask() : bk.best_bid();
         }
+        if (reserve_req.side == Side::Buy && (!std::isfinite(reserve_req.price) || reserve_req.price <= 0.0)) {
+            return {req.order_id, RejectReason::InvalidPriceOrQty};
+        }
 
+        InstrumentSpec spec = state.has_spec ? state.spec : portfolio_.get_spec(req.symbol);
         double est_fee = 0.0;
         if (fee_model_ && reserve_req.price > 0.0) {
             Fill est_fill{req.side, reserve_req.price, req.quantity,
-                          req.order_type == OrderType::Limit, req.order_id, req.symbol, now_ns_};
+                          req.order_type == OrderType::Limit, req.order_id, req.symbol, now_ns_,
+                          0.0, spec.multiplier, spec.qty_scale()};
             est_fee = std::max(0.0, fee_model_->calculate_fee(est_fill));
         }
 
@@ -196,7 +221,7 @@ public:
             return {req.order_id, RejectReason::InsufficientCash};
         }
 
-        ensure_symbol(req.symbol).gateway.send_order(req);
+        state.gateway.send_order(req);
         return {req.order_id, RejectReason::None};
     }
 

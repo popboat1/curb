@@ -85,6 +85,9 @@ private:
         dst.order_id = order_id;
         dst.symbol.clear();
         dst.timestamp_ns = timestamp_ns;
+        dst.fee = 0.0;
+        dst.multiplier = 1.0;
+        dst.qty_scale = 1;
     }
 
 public:

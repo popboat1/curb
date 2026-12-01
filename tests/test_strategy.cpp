@@ -126,3 +126,77 @@ TEST_CASE("StrategyContext: cancel_order holds cash lock until gateway arrival",
     ctx.step_event(MarketEvent(120'000'000LL, "BBCA", EventType::Quote, 8975.0, 100), noop);
     REQUIRE(ctx.portfolio().locked_cash() == Catch::Approx(0.0));
 }
+
+TEST_CASE("StrategyContext: synchronous pre-trade validation returns typed RejectReasons", "[strategy]") {
+    IdxEquityFeeModel fee_model;
+    IdxFraksi tick_rule;
+    StrategyContext ctx(10'000'000.0, 0);
+    ctx.set_fee_model(&fee_model);
+    ctx.set_tick_rule(&tick_rule);
+    ctx.register_instrument(InstrumentSpec::idx_equity("BBCA", 9000.0, 10800.0, 7200.0));
+    ctx.set_now_ns(1'000'000'000LL);
+
+    // buy_limit checks: zero qty, negative px, bad lot, out-of-bounds, bad tick, insufficient cash
+    REQUIRE(ctx.buy_limit("BBCA", 9000.0, 0).second == RejectReason::InvalidPriceOrQty);
+    REQUIRE(ctx.buy_limit("BBCA", 9000.0, -100).second == RejectReason::InvalidPriceOrQty);
+    REQUIRE(ctx.buy_limit("BBCA", 0.0, 100).second == RejectReason::InvalidPriceOrQty);
+    REQUIRE(ctx.buy_limit("BBCA", -5.0, 100).second == RejectReason::InvalidPriceOrQty);
+    REQUIRE(ctx.buy_limit("BBCA", 9000.0, 50).second == RejectReason::InvalidLot);
+    REQUIRE(ctx.buy_limit("BBCA", 11000.0, 100).second == RejectReason::PriceOutOfLimits);
+    REQUIRE(ctx.buy_limit("BBCA", 7000.0, 100).second == RejectReason::PriceOutOfLimits);
+    REQUIRE(ctx.buy_limit("BBCA", 9010.0, 100).second == RejectReason::InvalidTick);
+    REQUIRE(ctx.buy_limit("BBCA", 9000.0, 10'000).second == RejectReason::InsufficientCash);
+    REQUIRE(ctx.portfolio().locked_cash() == Catch::Approx(0.0));
+
+    // sell_limit checks without shorting: validation errors must not masquerade as InsufficientCash
+    REQUIRE(ctx.sell_limit("BBCA", 9000.0, 0).second == RejectReason::InvalidPriceOrQty);
+    REQUIRE(ctx.sell_limit("BBCA", -5.0, 100).second == RejectReason::InvalidPriceOrQty);
+    REQUIRE(ctx.sell_limit("BBCA", 9000.0, 50).second == RejectReason::InvalidLot);
+    REQUIRE(ctx.sell_limit("BBCA", 11000.0, 100).second == RejectReason::PriceOutOfLimits);
+    REQUIRE(ctx.sell_limit("BBCA", 9010.0, 100).second == RejectReason::InvalidTick);
+    REQUIRE(ctx.sell_limit("BBCA", 9000.0, 100).second == RejectReason::InsufficientCash);
+
+    // sell_limit checks with shorting enabled
+    ctx.set_allow_short(true);
+    REQUIRE(ctx.sell_limit("BBCA", 9000.0, 0).second == RejectReason::InvalidPriceOrQty);
+    REQUIRE(ctx.sell_limit("BBCA", -5.0, 100).second == RejectReason::InvalidPriceOrQty);
+    REQUIRE(ctx.sell_limit("BBCA", 9000.0, 50).second == RejectReason::InvalidLot);
+    REQUIRE(ctx.sell_limit("BBCA", 7000.0, 100).second == RejectReason::PriceOutOfLimits);
+    REQUIRE(ctx.sell_limit("BBCA", 9010.0, 100).second == RejectReason::InvalidTick);
+    REQUIRE(ctx.sell_limit("BBCA", 9000.0, 100).second == RejectReason::None);
+}
+
+TEST_CASE("StrategyContext: delayed gateway rejection fires on_reject when limits tighten mid-flight", "[strategy]") {
+    class RejectCatcher : public IStrategy {
+    public:
+        std::vector<std::pair<OrderId, RejectReason>> rejects;
+        void on_reject(OrderId order_id, RejectReason reason, StrategyContext&) override {
+            rejects.emplace_back(order_id, reason);
+        }
+    };
+
+    IdxFraksi tick_rule;
+    StrategyContext ctx(10'000'000.0, 10'000'000LL); // 10ms latency
+    ctx.set_tick_rule(&tick_rule);
+    ctx.register_instrument(InstrumentSpec::idx_equity("BBCA", 9000.0, 10800.0, 7200.0));
+
+    RejectCatcher strat;
+    ctx.set_now_ns(100'000'000LL);
+    auto [oid, reason] = ctx.buy_limit("BBCA", 10500.0, 100);
+    REQUIRE(reason == RejectReason::None);
+    REQUIRE(ctx.portfolio().locked_cash() == Catch::Approx(1'050'000.0));
+
+    // tighten limits mid-flight at T = 105ms before order arrives at T = 110ms
+    MarketEvent tighten(105'000'000LL, "BBCA", EventType::Trade, 9000.0, 100);
+    tighten.ara_price = 10000.0;
+    tighten.arb_price = 8000.0;
+    ctx.step_event(tighten, strat);
+    REQUIRE(strat.rejects.empty());
+
+    // at T = 115ms gateway delivers delayed rejection and unlocks cash
+    ctx.step_event(MarketEvent(115'000'000LL, "BBCA", EventType::Trade, 9000.0, 100), strat);
+    REQUIRE(strat.rejects.size() == 1);
+    REQUIRE(strat.rejects[0].first == oid);
+    REQUIRE(strat.rejects[0].second == RejectReason::PriceOutOfLimits);
+    REQUIRE(ctx.portfolio().locked_cash() == Catch::Approx(0.0));
+}

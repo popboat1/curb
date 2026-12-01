@@ -93,7 +93,8 @@ public:
             req.timestamp_ns = cmd.arrival_time_ns;
 
             // 1. pre-trade validation
-            if (req.quantity <= 0 || (req.order_type == OrderType::Limit && req.price <= 0.0)) {
+            if (req.quantity <= 0 ||
+                (req.order_type == OrderType::Limit && (!std::isfinite(req.price) || req.price <= 0.0))) {
                 out.rejections.emplace_back(req.order_id, RejectReason::InvalidPriceOrQty);
                 continue;
             }

@@ -56,7 +56,7 @@ using namespace curb;
 
 class PyStrategy : public IStrategy {
 public:
-    NB_TRAMPOLINE(IStrategy, 8);
+    NB_TRAMPOLINE(IStrategy, 9);
 
     void on_init(StrategyContext& ctx) override { CURB_OVERRIDE_CTX(on_init) }
     void on_bar(const MarketEvent& bar, StrategyContext& ctx) override { CURB_OVERRIDE_EVENT_CTX(on_bar, bar) }
@@ -64,6 +64,15 @@ public:
     void on_trade(const MarketEvent& trade, StrategyContext& ctx) override { CURB_OVERRIDE_EVENT_CTX(on_trade, trade) }
     void on_mbo(const MarketEvent& mbo, StrategyContext& ctx) override { CURB_OVERRIDE_EVENT_CTX(on_mbo, mbo) }
     void on_fill(const Fill& fill, StrategyContext& ctx) override { CURB_OVERRIDE_EVENT_CTX(on_fill, fill) }
+    void on_reject(OrderId order_id, RejectReason reason, StrategyContext& ctx) override {
+        nanobind::detail::ticket nb_ticket(nb_trampoline, "on_reject", false);
+        if (nb_ticket.key.is_valid()) {
+            nb_trampoline.base().attr(nb_ticket.key)(
+                order_id, reason, nb::cast(&ctx, nb::rv_policy::reference));
+        } else {
+            IStrategy::on_reject(order_id, reason, ctx);
+        }
+    }
     void on_inference_ready(const InferenceResult& result, StrategyContext& ctx) override { CURB_OVERRIDE_EVENT_CTX(on_inference_ready, result) }
     void on_finish(StrategyContext& ctx) override { CURB_OVERRIDE_CTX(on_finish) }
 };
@@ -158,6 +167,8 @@ NB_MODULE(curb_py, m) {
         .def_rw("symbol", &Fill::symbol)
         .def_rw("timestamp_ns", &Fill::timestamp_ns)
         .def_rw("fee", &Fill::fee)
+        .def_rw("multiplier", &Fill::multiplier)
+        .def_rw("qty_scale", &Fill::qty_scale)
         .def("notional", &Fill::notional);
 
     nb::class_<IFeeModel>(m, "IFeeModel");
@@ -199,6 +210,9 @@ NB_MODULE(curb_py, m) {
         .def_rw("close", &MarketEvent::close)
         .def_rw("volume", &MarketEvent::volume)
         .def_rw("features", &MarketEvent::features)
+        .def_rw("ara_price", &MarketEvent::ara_price)
+        .def_rw("arb_price", &MarketEvent::arb_price)
+        .def_rw("prev_close", &MarketEvent::prev_close)
         .def_rw("market_board", &MarketEvent::market_board);
 
     nb::class_<TradeRecord>(m, "TradeRecord")
@@ -212,7 +226,8 @@ NB_MODULE(curb_py, m) {
         .def_ro("mfe", &TradeRecord::mfe)
         .def_ro("mae", &TradeRecord::mae)
         .def_ro("holding_seconds", &TradeRecord::holding_seconds)
-        .def_ro("exit_reason", &TradeRecord::exit_reason);
+        .def_ro("exit_reason", &TradeRecord::exit_reason)
+        .def_ro("multiplier", &TradeRecord::multiplier);
 
     nb::class_<PerformanceMetrics>(m, "PerformanceMetrics")
         .def_ro("total_net_profit", &PerformanceMetrics::total_net_profit)
@@ -234,7 +249,8 @@ NB_MODULE(curb_py, m) {
         .def_ro("equity_dd_max_pct", &PerformanceMetrics::equity_dd_max_pct)
         .def_ro("balance_dd_max_pct", &PerformanceMetrics::balance_dd_max_pct)
         .def_ro("total_return", &PerformanceMetrics::total_return)
-        .def_ro("cagr", &PerformanceMetrics::cagr);
+        .def_ro("cagr", &PerformanceMetrics::cagr)
+        .def_ro("turnover", &PerformanceMetrics::turnover);
 
     nb::class_<PercentileBands>(m, "PercentileBands")
         .def_ro("p05", &PercentileBands::p05)
@@ -295,6 +311,7 @@ NB_MODULE(curb_py, m) {
         .def("on_trade", &IStrategy::on_trade)
         .def("on_mbo", &IStrategy::on_mbo)
         .def("on_fill", &IStrategy::on_fill)
+        .def("on_reject", &IStrategy::on_reject)
         .def("on_finish", &IStrategy::on_finish);
 
     nb::class_<BacktestResult>(m, "BacktestResult")

@@ -33,6 +33,7 @@ struct TradeRecord {
     double mae{0.0};
     double holding_seconds{0.0};
     ExitReason exit_reason{ExitReason::Signal};
+    double multiplier{1.0};
 };
 
 // standardized mt5 performance and risk metrics matching backtest/metrics.py
@@ -538,7 +539,7 @@ inline PerformanceMetrics calculate_performance_metrics(
         maes.push_back(t.mae);
         holdings.push_back(t.holding_seconds);
 
-        total_notional += std::abs(t.size * t.entry_price);
+        total_notional += std::abs(t.size * t.entry_price * t.multiplier);
         double base = (cur_running_bal > 0.0) ? cur_running_bal : deposit;
         if (base > 0.0) {
             trade_returns.push_back(t.pnl / base);

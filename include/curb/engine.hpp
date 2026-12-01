@@ -118,7 +118,8 @@ private:
                     tr.max_favorable_pnl,
                     tr.max_adverse_pnl,
                     hold_sec,
-                    ExitReason::Signal
+                    ExitReason::Signal,
+                    spec.multiplier
                 });
 
                 tr.open_qty -= closed;
@@ -170,11 +171,26 @@ public:
         std::unordered_map<std::string, OpenExcursionTracker> open_trackers;
 
         for (const auto& ev : events) {
-            if (sanitizer_ && (!sanitizer_->is_valid_board(ev.market_board) ||
-                               (ev.event_type == EventType::Trade &&
-                                !sanitizer_->is_valid_trade(ev.timestamp_ns, ev.price, ev.quantity, ev.prev_close, ev.limits(), ctx_.tick_rule(), ev.symbol)))) {
-                ++res.events_dropped;
-                continue;
+            if (sanitizer_) {
+                if (!sanitizer_->is_valid_board(ev.market_board)) {
+                    ++res.events_dropped;
+                    continue;
+                }
+                if (ev.event_type == EventType::Trade) {
+                    InstrumentLimits trade_limits = ev.limits();
+                    Price prev_close = ev.prev_close;
+                    // fall back to registered instrument bounds when event carries none
+                    if (!ev.has_ara_arb() && prev_close <= 0.0) {
+                        InstrumentSpec spec = ctx_.portfolio().get_spec(ev.symbol);
+                        trade_limits = spec.limits;
+                        prev_close = spec.limits.prev_close;
+                    }
+                    if (!sanitizer_->is_valid_trade(
+                            ev.timestamp_ns, ev.price, ev.quantity, prev_close, trade_limits, ctx_.tick_rule(), ev.symbol)) {
+                        ++res.events_dropped;
+                        continue;
+                    }
+                }
             }
 
             ctx_.step_event(ev, strategy);

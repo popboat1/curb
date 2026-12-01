@@ -170,3 +170,153 @@ TEST_CASE("BacktestEngine: partial fills share single IDX minimum ticket fee in 
     REQUIRE(res.trades[0].pnl == Catch::Approx(0.0));
     REQUIRE(res.metrics.total_net_profit == Catch::Approx(0.0));
 }
+
+TEST_CASE("BacktestEngine: options, futures, and fractional crypto fee, notional, and turnover scaling", "[engine]") {
+    class TwoLegStrategy : public IStrategy {
+    public:
+        InstrumentSpec spec;
+        Price buy_px;
+        Price sell_px;
+        Quantity qty;
+        RejectReason buy_reason{RejectReason::None};
+        RejectReason sell_reason{RejectReason::None};
+        bool bought{false};
+        bool sold{false};
+
+        TwoLegStrategy(InstrumentSpec s, Price bp, Price sp, Quantity q)
+            : spec(std::move(s)), buy_px(bp), sell_px(sp), qty(q) {}
+
+        void on_init(StrategyContext& ctx) override {
+            ctx.register_instrument(spec);
+        }
+
+        void on_trade(const MarketEvent& tr, StrategyContext& ctx) override {
+            auto pos = ctx.get_position(spec.symbol);
+            if (!bought && pos.is_flat()) {
+                buy_reason = ctx.buy_limit(spec.symbol, buy_px, qty).second;
+                bought = true;
+            } else if (!sold && pos.quantity == qty && to_key(tr.price) == to_key(sell_px)) {
+                sell_reason = ctx.sell_limit(spec.symbol, sell_px, qty).second;
+                sold = true;
+            }
+        }
+    };
+
+    SECTION("Options 100x multiplier: 1 contract @ 25 -> 30 at 5 bps") {
+        InstrumentSpec opt{};
+        opt.symbol = "SPX_CALL";
+        opt.multiplier = 100.0;
+        opt.lot_size = 1;
+        opt.qty_precision = 0;
+
+        BacktestEngine eng(50'000.0, 0);
+        BpsFeeModel fee(5.0, 5.0);
+        eng.set_fee_model(&fee);
+
+        std::vector<MarketEvent> tape{
+            MarketEvent(1'000'000'000LL, "SPX_CALL", EventType::Trade, 25.0, 10),
+            MarketEvent(2'000'000'000LL, "SPX_CALL", EventType::Trade, 25.0, 10),
+            MarketEvent(3'000'000'000LL, "SPX_CALL", EventType::Trade, 30.0, 10),
+            MarketEvent(4'000'000'000LL, "SPX_CALL", EventType::Trade, 30.0, 10),
+        };
+        TwoLegStrategy strat(opt, 25.0, 30.0, 1);
+        auto res = eng.run(tape, strat);
+
+        REQUIRE(strat.buy_reason == RejectReason::None);
+        REQUIRE(strat.sell_reason == RejectReason::None);
+        REQUIRE(res.fills.size() == 2);
+        REQUIRE(res.fills[0].notional() == Catch::Approx(2500.0));
+        REQUIRE(res.fills[1].notional() == Catch::Approx(3000.0));
+        REQUIRE(res.fills[0].fee + res.fills[1].fee == Catch::Approx(2.75));
+        REQUIRE(res.trades.size() == 1);
+        REQUIRE(res.trades[0].multiplier == Catch::Approx(100.0));
+        REQUIRE(res.trades[0].pnl == Catch::Approx(497.25));
+        REQUIRE(res.metrics.total_net_profit == Catch::Approx(497.25));
+        REQUIRE(res.metrics.turnover == Catch::Approx(2500.0 / 50'000.0));
+    }
+
+    SECTION("Futures 5x multiplier: 5 bps charges 5x raw price*qty") {
+        InstrumentSpec fut{};
+        fut.symbol = "BTC_FUT";
+        fut.multiplier = 5.0;
+        fut.lot_size = 1;
+        fut.qty_precision = 0;
+
+        BacktestEngine eng(100'000.0, 0);
+        BpsFeeModel fee(5.0, 5.0);
+        eng.set_fee_model(&fee);
+
+        std::vector<MarketEvent> tape{
+            MarketEvent(1'000'000'000LL, "BTC_FUT", EventType::Trade, 1000.0, 10),
+            MarketEvent(2'000'000'000LL, "BTC_FUT", EventType::Trade, 1000.0, 10),
+            MarketEvent(3'000'000'000LL, "BTC_FUT", EventType::Trade, 1020.0, 10),
+            MarketEvent(4'000'000'000LL, "BTC_FUT", EventType::Trade, 1020.0, 10),
+        };
+        TwoLegStrategy strat(fut, 1000.0, 1020.0, 2);
+        auto res = eng.run(tape, strat);
+
+        REQUIRE(res.fills.size() == 2);
+        REQUIRE(res.fills[0].fee == Catch::Approx(5.0));
+        REQUIRE(res.fills[1].fee == Catch::Approx(5.10));
+        REQUIRE(res.trades.size() == 1);
+        REQUIRE(res.trades[0].pnl == Catch::Approx(200.0 - 10.10));
+        REQUIRE(res.metrics.turnover == Catch::Approx(10'000.0 / 100'000.0));
+    }
+
+    SECTION("Fractional crypto qty_precision=8: 0.01 BTC @ 60k on 10k account") {
+        InstrumentSpec btc{};
+        btc.symbol = "BTCUSD";
+        btc.multiplier = 1.0;
+        btc.lot_size = 1;
+        btc.qty_precision = 8;
+
+        BacktestEngine eng(10'000.0, 0);
+        BpsFeeModel fee(5.0, 5.0);
+        eng.set_fee_model(&fee);
+
+        constexpr Quantity q_001 = 1'000'000; // 0.01 * 1e8 satoshis
+        std::vector<MarketEvent> tape{
+            MarketEvent(1'000'000'000LL, "BTCUSD", EventType::Trade, 60'000.0, 10'000'000),
+            MarketEvent(2'000'000'000LL, "BTCUSD", EventType::Trade, 60'000.0, 10'000'000),
+            MarketEvent(3'000'000'000LL, "BTCUSD", EventType::Trade, 62'000.0, 10'000'000),
+            MarketEvent(4'000'000'000LL, "BTCUSD", EventType::Trade, 62'000.0, 10'000'000),
+        };
+        TwoLegStrategy strat(btc, 60'000.0, 62'000.0, q_001);
+        auto res = eng.run(tape, strat);
+
+        REQUIRE(strat.buy_reason == RejectReason::None);
+        REQUIRE(strat.sell_reason == RejectReason::None);
+        REQUIRE(res.fills.size() == 2);
+        REQUIRE(res.fills[0].notional() == Catch::Approx(600.0));
+        REQUIRE(res.fills[0].fee == Catch::Approx(0.30));
+        REQUIRE(res.fills[1].fee == Catch::Approx(0.31));
+        REQUIRE(res.trades.size() == 1);
+        REQUIRE(res.trades[0].pnl == Catch::Approx(20.0 - 0.61));
+        REQUIRE(res.metrics.turnover == Catch::Approx(600.0 / 10'000.0));
+    }
+}
+
+TEST_CASE("BacktestEngine: DataSanitizer falls back to registered InstrumentSpec limits without tick-jump masking", "[engine]") {
+    SanitizeConfig scfg{};
+    scfg.max_tick_jump_pct = 0.0; // disable tick jump so only statutory bounds filter
+    scfg.enforce_statutory_bounds = true;
+    scfg.arb_regime = IdxArbRegime::AutoByDate;
+
+    DataSanitizer sanitizer(scfg);
+    BacktestEngine eng(100'000'000.0, 0);
+    eng.register_instrument(InstrumentSpec::idx_equity("BBRI", 4000.0, 4800.0, 3720.0));
+    eng.set_sanitizer(&sanitizer);
+
+    constexpr int64_t t0 = DataSanitizer::kOct2026Arb7StartNs + 1'000'000'000LL;
+    std::vector<MarketEvent> tape{
+        MarketEvent(t0 + 1, "BBRI", EventType::Trade, 4000.0, 100), // valid
+        MarketEvent(t0 + 2, "BBRI", EventType::Trade, 4900.0, 100), // dropped: > ARA 4800
+        MarketEvent(t0 + 3, "BBRI", EventType::Trade, 3600.0, 100), // dropped: < ARB 3720
+        MarketEvent(t0 + 4, "BBRI", EventType::Trade, 4500.0, 100), // valid (+12.5% jump, inside bounds)
+    };
+    IStrategy noop;
+    auto res = eng.run(tape, noop);
+
+    REQUIRE(res.events_processed == 2);
+    REQUIRE(res.events_dropped == 2);
+}

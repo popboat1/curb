@@ -163,18 +163,23 @@ public:
         if (fill.quantity <= 0) return 0.0;
 
         InstrumentSpec spec = get_spec(fill.symbol);
+        // stamp spec scale and multiplier so fee models see true economic notional
+        Fill stamped = fill;
+        stamped.multiplier = spec.multiplier;
+        stamped.qty_scale = spec.qty_scale();
+
         double prior_notional = 0.0;
-        if (fill.order_id != 0) {
-            auto it = order_filled_notional_.find(fill.order_id);
+        if (stamped.order_id != 0) {
+            auto it = order_filled_notional_.find(stamped.order_id);
             if (it != order_filled_notional_.end()) {
                 prior_notional = it->second;
             }
         }
-        double fee = fee_model ? fee_model->calculate_incremental_fee(fill, prior_notional) : 0.0;
-        if (fill.order_id != 0) {
-            order_filled_notional_[fill.order_id] = prior_notional + fill.notional();
+        double fee = fee_model ? fee_model->calculate_incremental_fee(stamped, prior_notional) : 0.0;
+        if (stamped.order_id != 0) {
+            order_filled_notional_[stamped.order_id] = prior_notional + stamped.notional();
         }
-        double fill_notional = spec.notional(fill.price, fill.quantity);
+        double fill_notional = spec.notional(stamped.price, stamped.quantity);
 
         Position& pos = positions_[fill.symbol];
         pos.symbol = fill.symbol;

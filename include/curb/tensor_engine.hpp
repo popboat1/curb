@@ -99,6 +99,7 @@ private:
         double mae{0.0};
         double holding_seconds{0.0};
         ExitReason exit_reason{ExitReason::Signal};
+        double multiplier{1.0};
     };
 
     struct SymbolState {
@@ -286,6 +287,14 @@ private:
         *m = OrderMeta{};
     }
 
+    static void clear_active_order_refs(SymbolState& st, OrderId oid) noexcept {
+        if (st.active_entry_order == oid) st.active_entry_order = 0;
+        if (st.active_exit_order == oid) {
+            st.active_exit_order = 0;
+            st.active_exit_remaining = 0;
+        }
+    }
+
     bool submit_order(uint16_t symbol_id,
                       Side side,
                       OrderType order_type,
@@ -294,8 +303,14 @@ private:
                       Timestamp now_ns,
                       bool allow_short,
                       OrderId& out_order_id) noexcept {
-        if (qty <= 0 || price <= 0.0 || symbol_id >= symbol_states_.size()) return false;
-        if (!cfg_.default_spec.is_valid_lot(qty)) return false;
+        if (qty <= 0 || !std::isfinite(price) || price <= 0.0 || symbol_id >= symbol_states_.size()) return false;
+        const InstrumentSpec& spec = cfg_.default_spec;
+        if (!spec.is_valid_lot(qty)) return false;
+        if (order_type == OrderType::Limit) {
+            if (!spec.limits.is_within_bounds(price)) return false;
+            const ITickRule* rule = active_tick_rule();
+            if (rule && !rule->is_valid(price)) return false;
+        }
         if (pending_count_ >= kMaxPendingCmds) return false;
 
         OrderMeta* meta = allocate_order_meta();
@@ -303,10 +318,12 @@ private:
 
         auto& st = symbol_states_[symbol_id];
         OrderId oid = next_order_id_++;
-        double est_fee = fee_model_.calculate_fee(Fill{side, price, qty, order_type == OrderType::Limit, oid, "", now_ns});
+        Fill est_fill{side, price, qty, order_type == OrderType::Limit, oid, "", now_ns,
+                      0.0, spec.multiplier, spec.qty_scale()};
+        double est_fee = fee_model_.calculate_fee(est_fill);
 
         if (side == Side::Buy) {
-            double req_cash = cfg_.default_spec.notional(price, qty) + est_fee;
+            double req_cash = spec.notional(price, qty) + est_fee;
             if (req_cash > available_cash()) return false;
             locked_cash_ += req_cash;
             *meta = OrderMeta{oid, symbol_id, side, req_cash, 0, qty, 0.0, true};
@@ -351,7 +368,8 @@ private:
         const InstrumentSpec& spec = cfg_.default_spec;
         OrderMeta* meta = find_order_meta(order_id);
         double prior_notional = meta ? meta->filled_notional : 0.0;
-        Fill tmp{side, price, qty, is_maker, order_id, "", ts_ns};
+        Fill tmp{side, price, qty, is_maker, order_id, "", ts_ns,
+                 0.0, spec.multiplier, spec.qty_scale()};
         double fee = fee_model_.calculate_incremental_fee(tmp, prior_notional);
         double notional = spec.notional(price, qty);
 
@@ -446,7 +464,7 @@ private:
                 compact_trades_.push_back(TensorTrade{
                     symbol_id, st.exc_side, st.exc_entry_price, price,
                     spec.from_qty(closed), net, st.max_favorable_pnl, st.max_adverse_pnl,
-                    hold_s, st.pending_exit_reason
+                    hold_s, st.pending_exit_reason, spec.multiplier
                 });
             }
             st.exc_open_qty -= closed;
@@ -524,6 +542,9 @@ private:
     void execute_arrived_command(const InFlightCmd& cmd, const ParameterizedStrategyConfig& strat_cfg) noexcept {
         if (cmd.is_cancel) {
             if (matcher_.cancel_order(cmd.order_id)) {
+                if (cmd.symbol_id < symbol_states_.size()) {
+                    clear_active_order_refs(symbol_states_[cmd.symbol_id], cmd.order_id);
+                }
                 release_order_meta(cmd.order_id);
             }
             return;
@@ -534,12 +555,21 @@ private:
             return;
         }
         SymbolState& st = symbol_states_[cmd.symbol_id];
-        if (cmd.quantity <= 0 || (cmd.order_type == OrderType::Limit && cmd.price <= 0.0)) {
+        // release active order slot refs on any delayed rejection so the symbol cannot wedge
+        if (cmd.quantity <= 0 ||
+            (cmd.order_type == OrderType::Limit && (!std::isfinite(cmd.price) || cmd.price <= 0.0))) {
+            clear_active_order_refs(st, cmd.order_id);
+            release_order_meta(cmd.order_id);
+            return;
+        }
+        if (cmd.order_type == OrderType::Limit && !cfg_.default_spec.limits.is_within_bounds(cmd.price)) {
+            clear_active_order_refs(st, cmd.order_id);
             release_order_meta(cmd.order_id);
             return;
         }
         const ITickRule* rule = active_tick_rule();
         if (rule && cmd.order_type == OrderType::Limit && !rule->is_valid(cmd.price)) {
+            clear_active_order_refs(st, cmd.order_id);
             release_order_meta(cmd.order_id);
             return;
         }
@@ -594,14 +624,11 @@ private:
             req.explicit_queue_ahead = static_cast<Quantity>(
                 st.book.volume_at_tick(to_compact_side(cmd.side), limit_tick));
             if (matcher_.submit_order(req) != RejectReason::None) {
+                clear_active_order_refs(st, cmd.order_id);
                 release_order_meta(cmd.order_id);
-                if (st.active_entry_order == cmd.order_id) st.active_entry_order = 0;
-                if (st.active_exit_order == cmd.order_id) {
-                    st.active_exit_order = 0;
-                    st.active_exit_remaining = 0;
-                }
             }
         } else if (remaining > 0) {
+            clear_active_order_refs(st, cmd.order_id);
             release_order_meta(cmd.order_id);
         }
     }
@@ -749,6 +776,7 @@ public:
           gateway_(cfg_.gateway_mode, cfg_.gateway_seed) {}
 
     [[nodiscard]] const TensorEngineConfig& config() const noexcept { return cfg_; }
+    void set_default_limits(const InstrumentLimits& limits) noexcept { cfg_.default_spec.limits = limits; }
 
     // pre-scans slice bounds and pre-allocates all buffers so replay_prepared() makes zero heap allocs
     void prepare(const BinaryMmapFeed& feed, size_t start_idx, size_t end_idx) {
@@ -936,7 +964,7 @@ public:
             }
             res.trades.push_back(TradeRecord{
                 std::move(sym), t.side, t.entry_price, t.exit_price, t.size,
-                t.pnl, t.mfe, t.mae, t.holding_seconds, t.exit_reason
+                t.pnl, t.mfe, t.mae, t.holding_seconds, t.exit_reason, t.multiplier
             });
         }
 

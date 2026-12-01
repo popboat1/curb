@@ -16,9 +16,12 @@ struct Fill {
     std::string symbol{};
     int64_t timestamp_ns{0};
     double fee{0.0};
+    double multiplier{1.0};
+    Quantity qty_scale{1};
 
     double notional() const noexcept {
-        return price * static_cast<double>(quantity);
+        const double scale = (qty_scale > 0) ? static_cast<double>(qty_scale) : 1.0;
+        return price * (static_cast<double>(quantity) / scale) * multiplier;
     }
 };
 
